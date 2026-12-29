@@ -3,8 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" href="data:,">
   <title>ZONE X — 3D GFX &amp; FM SYNTH REDESIGN</title>
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/studio.css">
 </head>
 <body>
   <div class="app-shell">
@@ -24,7 +26,7 @@
           </select>
         </label>
 
-        <label>3D Kamera:
+        <label class="needs-webgl">3D Kamera:
           <select id="ui-camera-preset" title="3D-Kamerawinkel wählen">
             <option value="birdseye_tactical" selected>Taktisch Vogelperspektive (55°)</option>
             <option value="action_close">Action Nahaufnahme (44°)</option>
@@ -91,7 +93,7 @@
           </select>
         </label>
 
-        <label>3D-Mesh-Quelle:
+        <label class="needs-webgl">3D-Mesh-Quelle:
           <select id="ui-mesh-source-select" title="Kompletten 3D-Mesh-Satz aus 20 Quellen wählen">
             <option value="1">01. Kenney.nl Space Kit</option>
             <option value="2">02. KayKit Space Base &amp; Bots</option>
@@ -116,7 +118,7 @@
           </select>
         </label>
 
-        <button id="btn-open-mesh-studio" type="button" class="btn-accent" title="Alle 20 3D-Mesh-Quellen als Komplettsatz ansehen &amp; individuell zusammenstellen">🎨 20&times; 3D-Mesh-Baukasten</button>
+        <button id="btn-open-mesh-studio" type="button" class="btn-accent needs-webgl" title="Alle 20 3D-Mesh-Quellen als Komplettsatz ansehen &amp; individuell zusammenstellen">🎨 20&times; 3D-Mesh-Baukasten</button>
         <button id="btn-open-editor" type="button" class="btn-accent">🛠 Level-Editor</button>
         <button id="btn-hz-toggle" type="button" title="Zwischen 50 Hz (PAL) und 60 Hz (NTSC) umschalten">Mode: 50 Hz (PAL)</button>
         <button id="btn-audio-toggle" type="button" class="btn-audio">🔊 Enable FM Audio</button>
@@ -230,7 +232,7 @@
           </div>
 
           <!-- Floating 3D Camera & Fullscreen Quick-Controls -->
-          <div class="cam-quick-bar">
+          <div class="cam-quick-bar needs-webgl">
             <button type="button" id="btn-cam-showcase-toggle" title="Zwischen 16-Elemente-Komplettsatz-Schau und Live-Level umschalten">🧩 16-Elemente-Schau</button>
             <button type="button" id="btn-cam-zoom-in" title="Näher heranzoomen">🔍+</button>
             <button type="button" id="btn-cam-zoom-out" title="Weiter herauszoomen">🔍−</button>
@@ -264,11 +266,11 @@
           <button type="button" class="console-btn" id="btn-console-option" title="Atari OPTION Taste (F2)">OPTION <span>[F2]</span></button>
           <button type="button" class="console-btn console-btn-start" id="btn-console-start" title="Atari START Taste (F3 / Space)">START MISSION <span>[F3 / SPACE]</span></button>
           <div class="controls-hint">
-            <span><strong>Pfeiltasten / WASD:</strong> 3D Bewegung</span>
+            <span><strong>Pfeiltasten / WASD:</strong> Bewegung</span>
             <span><strong>Space / Z:</strong> Aktion / Graben / Teleport</span>
             <span><strong>C:</strong> Item wechseln</span>
             <span><strong>F:</strong> Vollbild</span>
-            <span><strong>Mausrad:</strong> 3D Kamera-Zoom</span>
+            <span class="needs-webgl"><strong>Mausrad:</strong> 3D Kamera-Zoom</span>
             <span><strong>P:</strong> Pause</span>
           </div>
         </div>
@@ -291,7 +293,7 @@
           </div>
         </div>
 
-        <div class="holo-card">
+        <div class="holo-card needs-webgl">
           <div class="holo-card-header">3D OBJEKT-LEGENDE</div>
           <ul class="legend-list">
             <li><span class="dot emerald"></span> <strong>Plutonium &amp; Aktive Tonnen:</strong> Smaragdgrüner Kern &rarr; nach Aufnahme leuchten alle Tonnen grün auf</li>
@@ -320,18 +322,102 @@
     </div>
   </div>
 
-  <!-- Interactive Level Editor Modal -->
-  <div id="editor-modal" class="editor-modal hidden">
-    <div class="editor-window">
-      <div class="editor-header">
-        <div>
-          <h2>🛠 ZONE X — INTERAKTIVER 3D/2D LEVEL-EDITOR (62 &times; 32 META-TILES)</h2>
-          <p id="editor-status">Links-Klick/Ziehen: Zeichnen | Rechts-Klick: Boden löschen</p>
+  <section id="editor-modal" class="editor-modal hidden" role="dialog" aria-modal="true" aria-label="Level-Studio">
+    <header class="studio-top">
+      <div class="studio-logo"><svg width="32" height="32" viewBox="0 0 32 32" fill="currentColor"><path d="M3 3h26v6L14 23h15v6H3v-6L18 9H3z"/><path d="M3 12h8l-8 7zm26 8h-8l8-7z"/></svg>ZONE X</div>
+      <span class="studio-title">Level-Studio</span>
+      <input id="level-name" aria-label="Levelname" maxlength="60" placeholder="Mein Level">
+      <div class="studio-group">
+        <button id="btn-editor-import">↑ JSON laden</button>
+        <input type="file" id="editor-file-import" accept=".json,application/json" hidden>
+        <button id="btn-editor-export">↓ JSON</button>
+        <button id="repo-save">Ins Repo speichern</button>
+      </div>
+      <button id="btn-editor-play" class="primary">▷ 3D spielen</button>
+      <button id="btn-editor-close" aria-label="Editor schließen" title="Schließen (Esc)">✕</button>
+    </header>
+    <nav class="studio-nav" aria-label="Studio-Bereiche">
+      <button data-section="studio-board">Karte</button>
+      <button data-section="studio-controls">KI-Generator</button>
+      <button data-section="studio-results">Solver &amp; Bibliothek</button>
+    </nav>
+    <div class="studio-main">
+      <aside class="studio-controls">
+        <h2><i>✦</i> KI-Generator</h2>
+        <div class="studio-fields">
+          <label>Spielstärke <output for="difficulty"></output><input id="difficulty" type="range" min="1" max="10" value="6"></label>
+          <label>Komplexität <output for="complexity"></output><input id="complexity" type="range" min="0" max="6" value="3"></label>
+          <div class="range-ends"><span>Basis</span><span>Alle Komponenten</span></div>
+          <details id="component-options" open><summary>Werkzeuge im Level</summary><div id="families"></div></details>
         </div>
-        <div class="editor-actions">
-          <label>Vorlage laden:
-            <select id="editor-template-select">
-              <option value="">-- Level wählen --</option>
+        <div class="studio-fields">
+          <h3>Spielfläche</h3>
+          <label>Breite <output for="level-width"></output><input id="level-width" type="range" min="13" max="62" value="33"></label>
+          <label>Höhe <output for="level-height"></output><input id="level-height" type="range" min="9" max="32" value="19"></label>
+          <label>Kernpaare <output for="pairs"></output><input id="pairs" type="range" min="1" max="6" value="2"></label>
+          <label>Querverbindungen <output for="loops"></output><input id="loops" type="range" min="0" max="50" value="12"></label>
+          <div class="studio-group"><label for="seed">Seed</label><input id="seed" value="ZX-4821" maxlength="40"><button id="roll" title="Neuer Seed" aria-label="Neuer Seed">⟳</button></div>
+          <label for="attempts">Suchumfang <select id="attempts"><option>6</option><option selected>12</option><option>24</option><option>48</option></select></label>
+        </div>
+        <div class="generate-actions">
+          <button class="primary" id="btn-editor-random">✦ Vorschläge generieren</button>
+          <button id="btn-editor-clear">Leere Karte in Zielgröße</button>
+        </div>
+      </aside>
+
+      <main class="studio-board">
+        <div class="board-tools">
+          <div class="studio-group" id="draw-tools">
+            <button data-tool="pen" class="active">Stift</button>
+            <button data-tool="line">Linie</button>
+            <button data-tool="box">Rechteck</button>
+            <button data-tool="fill">Füllen</button>
+          </div>
+          <button id="undo" aria-label="Rückgängig" title="Rückgängig (Strg+Z)">↶</button>
+          <button id="redo" aria-label="Wiederholen" title="Wiederholen (Strg+Y)">↷</button>
+          <span class="spacer"></span>
+          <select id="zoom" aria-label="Zoom"><option value="1">Einpassen</option><option value="1.5">150 %</option><option value="2">200 %</option><option value="3">300 %</option></select>
+        </div>
+        <div class="board-stage" id="stage">
+          <canvas id="editor-canvas" tabindex="0" aria-label="Levelraster"></canvas>
+        </div>
+        <div class="board-info"><span id="editor-status"></span><span id="coords">X – &nbsp; Y –</span></div>
+        <div class="studio-palette">
+          <div class="board-info"><h3>Bausteine</h3><span id="brush-label"></span><span class="spacer"></span><span>Rechtsklick radiert</span></div>
+          <div id="editor-palette"></div>
+        </div>
+      </main>
+
+      <aside class="studio-results">
+        <h2><i>◇</i> Solver <span id="solve-state"></span></h2>
+        <div class="studio-fields">
+          <div id="metrics"></div>
+          <div class="studio-group"><button id="solve">Prüfen &amp; lösen</button><button id="try">2D-Test</button></div>
+          <div id="replay" hidden>
+            <div class="studio-group">
+              <button id="back" aria-label="Einen Schritt zurück">‹</button>
+              <button id="run">▷ Route</button>
+              <button id="next" aria-label="Einen Schritt vor">›</button>
+              <select id="speed" aria-label="Tempo"><option value="320">½×</option><option value="160" selected>1×</option><option value="40">4×</option></select>
+            </div>
+            <input id="timeline" aria-label="Lösungsschritt" type="range" min="0" value="0">
+            <label><input type="checkbox" id="show-path"> Lösungsweg zeigen</label>
+          </div>
+          <div id="dpad" hidden><button data-d="0">↑</button><button data-d="3">←</button><button data-d="4">·</button><button data-d="1">→</button><button data-d="2">↓</button></div>
+          <div id="inventory"></div>
+          <details><summary>2D-Regeln</summary>
+            <p>Trage jeweils einen Kern zu einem freien Container, dann zum Ausgang. Schlüssel und Matten öffnen je eine Tür bzw. ein Feld. Der Spaten bleibt. Warp versetzt dich sofort.</p>
+            <p>Pfeiltasten bewegen, Leertaste wartet. Laser wechseln nach einem oder zwei Zügen. Droiden stehen fest, Bonusgegenstände sind passierbar. Der 3D-Test hat eigenes Timing, Gegner und Inventar.</p>
+          </details>
+        </div>
+        <div class="studio-fields">
+          <h3>Vorschläge</h3>
+          <div id="suggestions"></div>
+        </div>
+        <div class="studio-fields">
+          <h3>Bibliothek</h3>
+          <select id="editor-template-select" aria-label="Vorlage laden">
+              <option value="">Vorlage laden …</option>
               <optgroup label="10 Neue Bonus-Level">
                 <option value="13">Zone 13 ★ The Twin Reactors</option>
                 <option value="14">Zone 14 ★ Excavation Site Alpha</option>
@@ -359,38 +445,20 @@
                 <option value="12">Zone 12</option>
               </optgroup>
             </select>
-          </label>
-          <button type="button" id="btn-editor-random">🎲 Zufalls-Level</button>
-          <button type="button" id="btn-editor-clear">🗑 Leeren</button>
-          <label>Slot:
-            <select id="editor-slot-select">
-              <option value="0">Custom Slot 1 (Zone 23)</option>
-              <option value="1">Custom Slot 2 (Zone 24)</option>
-              <option value="2">Custom Slot 3 (Zone 25)</option>
-              <option value="3">Custom Slot 4 (Zone 26)</option>
-              <option value="4">Custom Slot 5 (Zone 27)</option>
+          <div class="studio-group">
+            <select id="editor-slot-select" aria-label="Lokaler Speicherplatz">
+              <option value="0">Slot 1</option><option value="1">Slot 2</option><option value="2">Slot 3</option>
+              <option value="3">Slot 4</option><option value="4">Slot 5</option>
             </select>
-          </label>
-          <button type="button" id="btn-editor-save-slot">💾 Speichern</button>
-          <button type="button" id="btn-editor-export">⬇ JSON Export</button>
-          <button type="button" id="btn-editor-import">⬆ JSON Import</button>
-          <input type="file" id="editor-file-import" accept=".json" style="display:none">
-          <button type="button" id="btn-editor-play" class="btn-play-now">▶ Level in 3D spielen!</button>
-          <button type="button" id="btn-editor-close" class="btn-close-editor">✕ Schließen</button>
+            <button id="slot-load">Laden</button><button id="btn-editor-save-slot">Sichern</button>
+          </div>
+          <label><input id="autosave" type="checkbox"> Automatisch ins Repo</label>
+          <small id="repo-status" role="status">Neue JSON-Version pro Speicherung</small>
         </div>
-      </div>
-
-      <div class="editor-body">
-        <aside class="editor-sidebar">
-          <h3>Bausteine &amp; Objekte</h3>
-          <div id="editor-palette" class="editor-palette"></div>
-        </aside>
-        <div class="editor-canvas-wrap">
-          <canvas id="editor-canvas" width="992" height="512"></canvas>
-        </div>
-      </div>
+      </aside>
     </div>
-  </div>
+    <footer id="studio-message" role="status"></footer>
+  </section>
 
   <!-- Interactive 20-Source 3D Mesh Studio & Mix-and-Match Configurator Drawer -->
   <aside id="mesh-studio-drawer" class="mesh-studio-drawer hidden" aria-label="20x 3D-Mesh-Quellen & Baukasten">

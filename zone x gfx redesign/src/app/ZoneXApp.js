@@ -78,10 +78,35 @@ export class ZoneXApp {
     this.levelEditor.initUI();
     this.refreshZoneDropdown();
     this.bindUIControls();
-    this.initMeshStudioUI();
+    if (this.renderer.program) {
+      this.initMeshStudioUI();
+      this.webglCanvas.addEventListener("webglcontextlost", () => this.useClassicDisplay(), { once: true });
+    } else {
+      this.useClassicDisplay();
+    }
 
-    // Boot authentically into the Title Screen with 3D Showcase Backdrop
+    // Boot into the Title Screen with the available renderer.
     this.loadInteractiveScreen(ScreenMode.TITLE);
+  }
+
+  // The Atari canvas is already rendered for collision detection. Keep it
+  // visible on desktops that cannot create a WebGL context or link shaders.
+  useClassicDisplay() {
+    this.renderer.showcaseCompleteSetMode = false;
+    this.renderer.setRenderMode("classic_2d");
+    document.body.classList.add("no-webgl");
+    const mode = document.getElementById("ui-render-mode");
+    mode.value = "classic_2d";
+    mode.disabled = true;
+    mode.title = "WebGL ist nicht verfügbar. Das Spiel läuft in der 2D-Ansicht.";
+    document.querySelector(".brand h1 small").textContent = "ATARI 800XL & FM SYNTH";
+    document.getElementById("btn-editor-play").textContent = "▷ Spielen";
+    this.updateDisplayBadge();
+  }
+
+  updateDisplayBadge() {
+    const display = this.renderer.renderMode === "classic_2d" ? "KLASSIK 2D" : "3D WEBGL";
+    document.getElementById("ui-hz-badge").textContent = `${display} + FM SYNTH (${this.targetHz}Hz)`;
   }
 
   getZoneDataByNumber(zoneNumber) {
@@ -176,10 +201,7 @@ export class ZoneXApp {
     if (btnHz) {
       btnHz.textContent = this.refreshStandard.buttonLabel;
     }
-    const badgeHz = document.getElementById("ui-hz-badge");
-    if (badgeHz) {
-      badgeHz.textContent = `3D WEBGL + FM SYNTH (${this.targetHz}Hz)`;
-    }
+    this.updateDisplayBadge();
     this._updateAudioButtonLabel();
   }
 
@@ -301,6 +323,7 @@ export class ZoneXApp {
     if (renderModeSelect) {
       renderModeSelect.addEventListener("change", () => {
         this.renderer.setRenderMode(renderModeSelect.value);
+        this.updateDisplayBadge();
       });
     }
 
@@ -493,6 +516,14 @@ export class ZoneXApp {
     window.addEventListener("keydown", (e) => {
       const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
       if (tag === "input" || tag === "select" || tag === "textarea") return;
+      if (this.input.isEditorModalActive()) return;
+      // Start on the key press even when it falls entirely between engine frames.
+      const mode = this.state.currentScreenMode;
+      if (e.code === "Space" && (mode === ScreenMode.TITLE || mode === ScreenMode.FEATURES)) {
+        e.preventDefault();
+        if (!e.repeat) btnStart.click();
+        return;
+      }
       if (e.key === "f" || e.key === "F") {
         e.preventDefault();
         this.toggleFullscreen();
@@ -848,9 +879,11 @@ export class ZoneXApp {
 
     const banner = document.getElementById("ui-zone-banner");
     if (banner) {
+      const classic = this.renderer.renderMode === "classic_2d";
       if (screenMode === ScreenMode.TITLE) {
-        banner.textContent =
-          "3D ORBITAL SHOWCASE / INTRO — DRÜCKE [SPACE / START], UM DIE MISSION ZU STARTEN";
+        banner.textContent = classic
+          ? "ZONE X · KLASSIK 2D — MISSION MIT „START MISSION“ STARTEN"
+          : "3D ORBITAL SHOWCASE / INTRO — DRÜCKE [SPACE / START], UM DIE MISSION ZU STARTEN";
       } else if (screenMode === ScreenMode.FEATURES) {
         banner.textContent =
           "FEATURES HOLOGRAMM-SCHAU — DRÜCKE [SPACE / START], UM ZONE ZU STARTEN";
@@ -859,7 +892,7 @@ export class ZoneXApp {
       } else if (activeCustom) {
         banner.textContent = `${activeCustom.title} — ${activeCustom.subtitle || ""} | Plutonium: ${this.state.remainingPlutonium}`;
       } else {
-        banner.textContent = `ZONE ${String(gameZoneNum).padStart(2, "0")} [3D VOGELPERSPEKTIVE] — Plutonium: ${this.state.remainingPlutonium} | Matten: ${this.state.insulatingMatsCount}`;
+        banner.textContent = `ZONE ${String(gameZoneNum).padStart(2, "0")} [${classic ? "KLASSIK 2D" : "3D VOGELPERSPEKTIVE"}] — Plutonium: ${this.state.remainingPlutonium} | Matten: ${this.state.insulatingMatsCount}`;
       }
     }
   }
@@ -905,6 +938,11 @@ export class ZoneXApp {
 
   startLoop() {
     const tick = (now) => {
+      if (this.input.isEditorModalActive()) {
+        this.lastFrameTimestamp = this.lastRenderTimestamp = now;
+        requestAnimationFrame(tick);
+        return;
+      }
       const dtRenderSec = Math.min(0.05, Math.max(0.001, (now - this.lastRenderTimestamp) * 0.001));
       this.lastRenderTimestamp = now;
 
@@ -950,6 +988,7 @@ export async function bootstrapGfxRedesignZoneX() {
   }
   const app = new ZoneXApp(bundle);
   window.zoneXApp = app;
+  if (new URLSearchParams(location.search).has("editor")) app.levelEditor.openEditor();
   app.startLoop();
 }
 

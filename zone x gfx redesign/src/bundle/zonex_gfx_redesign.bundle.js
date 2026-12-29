@@ -7399,527 +7399,1394 @@ class GameEngine {
 
 
   // =========================================================================
+  // Module: editor/Puzzle.js
+  // =========================================================================
+
+// The editor uses a fixed engine stride even for smaller playable rectangles.
+const T = TileType;
+const STRIDE = GridConfig.WIDTH;
+const MOVES = [-STRIDE, 1, STRIDE, -1, 0];
+const FAMILIES = [
+  ["Basis", [T.FLOOR, T.WALL, T.PLAYER_START, T.EXIT_PORTAL, T.PLUTONIUM, T.CONTAINER]],
+  ["Schlüssel & Tür", [T.KEY, T.LOCKED_DOOR]],
+  ["Spaten & Erde", [T.SPADE, T.CRUMBLY_DIRT]],
+  ["Matte & Feld", [T.INSULATING_MAT, T.FORCEFIELD]],
+  ["Zeit & Schutz", [T.EXTRA_TIME, T.RADIATION_CAPSULE, T.MYSTERY_BOX]],
+  [
+    "Laser & Gefahr",
+    [T.LASER_DOOR_1A, T.LASER_DOOR_1B, T.LASER_DOOR_2A, T.LASER_DOOR_2B, T.SKULL_HAZARD],
+  ],
+  ["Warp & Droiden", [T.WARP_PAD, T.ALIEN_DROID_NORMAL, T.ALIEN_DROID_FAST]],
+];
+const PHASE = new Map([
+  [10, 0],
+  [13, 2],
+  [14, 1],
+  [15, 3],
+]);
+const SOLID = new Set([
+  T.WALL,
+  T.WARP_FRAME_LEFT,
+  T.WARP_FRAME_RIGHT,
+  T.SKULL_HAZARD,
+  T.ALIEN_DROID_NORMAL,
+  T.ALIEN_DROID_FAST,
+]);
+const pointIndex = (p) => p.y * STRIDE + p.x;
+function validateZone(z) {
+  const validPoint = (p) =>
+    Number.isInteger(p?.x) &&
+    Number.isInteger(p.y) &&
+    p.x >= 0 &&
+    p.x < width &&
+    p.y >= 0 &&
+    p.y < height;
+  const { width = STRIDE, height = GridConfig.HEIGHT } = z?.area ?? {};
+  const tiles = z?.playfield_bytes;
+  if (z?.title !== undefined && typeof z.title !== "string") throw Error("Ungültiger Levelname.");
+  if (z?.generator !== undefined) {
+    const g = z.generator;
+    if (
+      !g ||
+      typeof g.seed !== "string" ||
+      g.seed.length > 40 ||
+      !Array.isArray(g.disabled) ||
+      !g.disabled.every((i) => Number.isInteger(i) && i >= 1 && i <= 6) ||
+      ![g.pairs, g.difficulty, g.complexity, g.loops, g.attempts].every(Number.isInteger)
+    )
+      throw Error("Ungültige Generatorparameter.");
+  }
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 13 ||
+    width > STRIDE ||
+    height < 9 ||
+    height > GridConfig.HEIGHT ||
+    !Array.isArray(tiles) ||
+    tiles.length !== GridConfig.TOTAL_TILES ||
+    tiles.some(
+      (t, i) =>
+        !Number.isInteger(t) ||
+        t < 0 ||
+        t > 31 ||
+        ((i % STRIDE >= width || Math.floor(i / STRIDE) >= height) && t !== T.WALL),
+    ) ||
+    !validPoint(z.player_start) ||
+    !validPoint(z.exit_pos) ||
+    (pointIndex(z.player_start) === pointIndex(z.exit_pos)
+      ? ![T.PLAYER_START, T.EXIT_PORTAL].includes(tiles[pointIndex(z.player_start)])
+      : tiles[pointIndex(z.player_start)] !== T.PLAYER_START ||
+        tiles[pointIndex(z.exit_pos)] !== T.EXIT_PORTAL) ||
+    !Array.isArray(z.colors) ||
+    z.colors.length !== 4 ||
+    z.colors.some((c) => !Number.isInteger(c) || c < 0 || c > 255)
+  ) {
+    throw Error("Ungültiges Level. Raster, Start, Ziel oder Farben prüfen.");
+  }
+  if (
+    z.warps !== undefined &&
+    (!Array.isArray(z.warps) ||
+      z.warps.length > GridConfig.MAX_WARP_GATES ||
+      z.warps.some(
+        (w) =>
+          !w ||
+          !validPoint({ x: w.src_x, y: w.src_y }) ||
+          !validPoint({ x: w.dst_x, y: w.dst_y }) ||
+          tiles[w.src_y * STRIDE + w.src_x] !== T.WARP_PAD ||
+          tiles[w.dst_y * STRIDE + w.dst_x] !== T.WARP_PAD,
+      ))
+  ) {
+    throw Error("Ungültige Warp-Verbindungen.");
+  }
+  return { width, height };
+}
+
+// Discrete 2D rules shared by manual play, solver and replay. No emulator timing.
+class Puzzle {
+  constructor(zone) {
+    Object.assign(this, validateZone(zone));
+    this.tiles = zone.playfield_bytes;
+    this.exit = pointIndex(zone.exit_pos);
+    this.pads = new Map(
+      (zone.warps || []).map((w) => [w.src_y * STRIDE + w.src_x, w.dst_y * STRIDE + w.dst_x]),
+    );
+    this.cores = [];
+    this.bins = [];
+    this.bits = [];
+    let mask = 1n;
+    for (const [i, t] of this.tiles.entries()) {
+      if (t === T.PLUTONIUM) this.cores.push(i);
+      if (t === T.CONTAINER) this.bins.push(i);
+      if (PHASE.has(t)) this.timed = true;
+      if (
+        [
+          T.PLUTONIUM,
+          T.CONTAINER,
+          T.KEY,
+          T.LOCKED_DOOR,
+          T.INSULATING_MAT,
+          T.FORCEFIELD,
+          T.SPADE,
+        ].includes(t)
+      ) {
+        this.bits[i] = mask;
+        mask <<= 1n;
+      }
+    }
+    this.start = {
+      pos: pointIndex(zone.player_start),
+      used: 0n,
+      left: this.cores.length,
+      load: false,
+      keys: 0,
+      mats: 0,
+      spade: false,
+      phase: 0,
+    };
+  }
+
+  won(s) {
+    return s.pos === this.exit && this.cores.length > 0 && !s.left;
+  }
+
+  tile(s, i) {
+    return this.bits[i] && this.bits[i] & s.used ? T.FLOOR : this.tiles[i];
+  }
+
+  move(s, delta) {
+    const next = s.pos + delta;
+    if (
+      !MOVES.includes(delta) ||
+      next < 0 ||
+      next >= this.tiles.length ||
+      Math.abs((next % STRIDE) - (s.pos % STRIDE)) > 1
+    )
+      return null;
+    const t = this.tile(s, next);
+    const phase = this.timed ? (s.phase + 1) % 4 : 0;
+    if (!delta) return { ...s, phase };
+    if (
+      SOLID.has(t) ||
+      (PHASE.has(t) && !this.open(t, phase)) ||
+      (t === T.LOCKED_DOOR && !s.keys) ||
+      (t === T.CRUMBLY_DIRT && !s.spade) ||
+      (t === T.FORCEFIELD && !s.mats)
+    )
+      return null;
+    const n = { ...s, pos: next, phase };
+    if (t === T.WARP_PAD) {
+      if (!this.pads.has(next)) return null;
+      n.pos = this.pads.get(next);
+      if (SOLID.has(this.tiles[n.pos])) return null;
+    }
+    if (this.bits[next]) {
+      if (t === T.PLUTONIUM && !s.load) n.load = true;
+      else if (t === T.CONTAINER && s.load) {
+        n.load = false;
+        n.left--;
+      } else if (t === T.KEY) n.keys++;
+      else if (t === T.LOCKED_DOOR) n.keys--;
+      else if (t === T.INSULATING_MAT) n.mats++;
+      else if (t === T.FORCEFIELD) n.mats--;
+      else if (t === T.SPADE) n.spade = true;
+      else return n;
+      n.used |= this.bits[next];
+    }
+    return n;
+  }
+
+  open(tile, phase) {
+    const offset = PHASE.get(tile);
+    return (
+      offset === undefined ||
+      (offset % 2 ? phase % 2 === Number(offset === 3) : (phase + offset) % 4 < 2)
+    );
+  }
+
+  replay(moves) {
+    const states = [this.start];
+    for (const delta of moves) {
+      const n = this.move(states.at(-1), delta);
+      if (!n) throw Error("Ungültiger Lösungsschritt.");
+      states.push(n);
+    }
+    return states;
+  }
+}
+
+class SearchQueue {
+  heap = [];
+  push(node) {
+    const a = this.heap;
+    let i = a.length;
+    while (i && a[(i - 1) >> 1].rank > node.rank) {
+      a[i] = a[(i - 1) >> 1];
+      i = (i - 1) >> 1;
+    }
+    a[i] = node;
+  }
+  pop() {
+    const a = this.heap,
+      first = a[0],
+      last = a.pop();
+    if (a.length) {
+      let i = 0;
+      while (i * 2 + 1 < a.length) {
+        let j = i * 2 + 1;
+        if (j + 1 < a.length && a[j + 1].rank < a[j].rank) j++;
+        if (a[j].rank >= last.rank) break;
+        a[i] = a[j];
+        i = j;
+      }
+      a[i] = last;
+    }
+    return first;
+  }
+}
+
+// Best-first search prioritises deliveries, then walking distance to live targets.
+// Reverse flood maps ignore inventory gates. The search itself checks each action.
+function solveZone(zone, limit = 100000) {
+  const p = new Puzzle(zone);
+  if (!p.cores.length || p.cores.length > p.bins.length)
+    return { reason: "Pro Kern wird ein eigener Container benötigt. Mindestens einen Kern setzen." };
+  if (p.tiles.some((t, i) => t === T.WARP_PAD && !p.pads.has(i)))
+    return { reason: "Warp ohne Ziel. Setze einen zweiten Teleporter." };
+  const reverse = Array.from(p.tiles, () => []);
+  for (const [i, t] of p.tiles.entries()) {
+    if (SOLID.has(t)) continue;
+    for (const d of MOVES.slice(0, 4)) {
+      const j = i + d;
+      if (j >= 0 && j < p.tiles.length && Math.abs((i % STRIDE) - (j % STRIDE)) <= 1)
+        reverse[p.pads.get(i) ?? i].push(j);
+    }
+  }
+  const fields = new Map();
+  function distance(from, target) {
+    if (!fields.has(target)) {
+      const dist = new Uint16Array(p.tiles.length).fill(65535),
+        q = [target];
+      dist[target] = 0;
+      for (let k = 0; k < q.length; k++)
+        for (const j of reverse[q[k]]) {
+          if (dist[j] === 65535) {
+            dist[j] = dist[q[k]] + 1;
+            q.push(j);
+          }
+        }
+      fields.set(target, dist);
+    }
+    return fields.get(target)[from];
+  }
+  if ([...p.cores, p.exit].some((i) => distance(p.start.pos, i) === 65535))
+    return { reason: "Kern oder Ausgang ist abgetrennt." };
+  const queue = new SearchQueue(),
+    best = new Map();
+  const exit = [p.exit];
+  function visit(state, parent, delta) {
+    if (!state) return;
+    const g = parent ? parent.g + 1 : 0;
+    // Carried items and remaining deliveries are determined by the consumed tile mask.
+    const key = (state.used << 13n) | BigInt(state.pos * 4 + state.phase);
+    if (best.get(key) <= g) return;
+    best.set(key, g);
+    let h = 65535;
+    for (const i of !state.left ? exit : state.load ? p.bins : p.cores) {
+      if (!p.bits[i] || !(state.used & p.bits[i])) h = Math.min(h, distance(state.pos, i));
+    }
+    if (h === 65535) return;
+    const rank = g + 2 * h + 180 * (2 * state.left - Number(state.load));
+    queue.push({ state, parent, delta, g, rank, key });
+  }
+  visit(p.start, null, 0);
+  let visited = 0;
+  const choices = p.timed ? MOVES : MOVES.slice(0, 4);
+  while (queue.heap.length && visited < limit) {
+    const n = queue.pop();
+    if (best.get(n.key) !== n.g) continue;
+    visited++;
+    if (p.won(n.state)) {
+      const moves = [];
+      for (let cur = n; cur.parent; cur = cur.parent) moves.push(cur.delta);
+      return { moves: moves.reverse(), visited };
+    }
+    for (const d of choices) visit(p.move(n.state, d), n, d);
+  }
+  return {
+    visited,
+    limited: queue.heap.length > 0,
+    reason: queue.heap.length ? "Suchlimit erreicht. Lösbarkeit offen." : "Kein Weg nach den 2D-Regeln.",
+  };
+}
+
+
+  // =========================================================================
+  // Module: editor/Generator.js
+  // =========================================================================
+
+
+
+function randomStream(seed) {
+  let s = 2166136261;
+  for (const c of seed) s = Math.imul(s ^ c.charCodeAt(0), 16777619);
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let v = Math.imul(s ^ (s >>> 15), 1 | s);
+    v ^= v + Math.imul(v ^ (v >>> 7), 61 | v);
+    return ((v ^ (v >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function candidate(cfg, index) {
+  const { width: w, height: h, difficulty, complexity, seed, loops, pairs, disabled } = cfg;
+  const roll = randomStream(seed + "." + index);
+  const pick = (a) => a[Math.floor(roll() * a.length)];
+  const T = TileType;
+  const active = (n) => complexity >= n && !disabled.includes(n);
+  const map = new LevelMap({ zoneNumber: GridConfig.FIRST_CUSTOM_ZONE, fillTile: T.WALL });
+  const cells = map.tiles,
+    dirs = MOVES.slice(0, 4);
+  const interior = (i) => i % STRIDE > 0 && i % STRIDE < w - 1 && i >= STRIDE && i < STRIDE * (h - 1);
+  const sides = (i) => dirs.filter((d) => cells[i + d] === T.FLOOR);
+  const start = STRIDE + 1,
+    frontier = [start];
+  cells[start] = T.FLOOR;
+  // Growing tree: high difficulty favours deeper branches over broad rooms.
+  while (frontier.length) {
+    const k =
+      roll() < 0.18 + difficulty * 0.078 ? frontier.length - 1 : Math.floor(roll() * frontier.length);
+    const i = frontier[k];
+    const d = pick(
+      dirs.filter((d) => interior(i + d) && interior(i + 2 * d) && cells[i + 2 * d] === T.WALL),
+    );
+    if (d) {
+      cells[i + d] = cells[i + 2 * d] = T.FLOOR;
+      frontier.push(i + 2 * d);
+    } else frontier.splice(k, 1);
+  }
+  const q = [start],
+    parent = new Map([[start, -1]]),
+    depth = new Map([[start, 0]]);
+  for (let k = 0; k < q.length; k++) {
+    const i = q[k];
+    for (const d of sides(i))
+      if (!parent.has(i + d)) {
+        parent.set(i + d, i);
+        depth.set(i + d, depth.get(i) + 1);
+        q.push(i + d);
+      }
+  }
+  const end = q.at(-1),
+    spine = [];
+  for (let i = end; i !== -1; i = parent.get(i)) spine.push(i);
+  spine.reverse();
+  map.setPlayerSpawn(1, 1).setExitPortal(end % STRIDE, Math.floor(end / STRIDE));
+  const free = () => q.filter((i) => !cells[i]);
+  const place = (i, t) => {
+    if (i !== undefined) cells[i] = t;
+  };
+  const path = new Set(spine);
+  const gates = [1, 2, 3].filter(active);
+  const barriers = new Set();
+  for (let k = 0; k < gates.length; k++) {
+    const [tool, gate] = FAMILIES[gates[k]][1];
+    const offset = Math.floor((spine.length * (k + 1)) / (gates.length + 1));
+    const at = spine[offset];
+    const before = free().filter((i) => depth.get(i) < offset);
+    const side = before.filter((i) => !path.has(i) && sides(i).length <= 1);
+    const source = pick(side.length && roll() < difficulty / 8 ? side : before);
+    if (source !== undefined && !cells[at]) {
+      place(source, tool);
+      place(at, gate);
+      barriers.add(at);
+    }
+  }
+  // Label tree components separated by gates. Extra edges stay inside a
+  // component, so increasing the loop density cannot bypass a required tool.
+  const region = new Map();
+  for (const i of q) region.set(i, barriers.has(i) ? i : (region.get(parent.get(i)) ?? start));
+  for (let i = 0; i < cells.length; i++) {
+    if (!interior(i) || cells[i] !== T.WALL) continue;
+    const around = dirs.filter((d) => region.has(i + d));
+    if (
+      !around.length ||
+      around.some((d) => barriers.has(i + d) || region.get(i + d) !== region.get(i + around[0]))
+    )
+      continue;
+    const edge =
+      (i % STRIDE === w - 2 && w % 2 === 0) || (Math.floor(i / STRIDE) === h - 2 && h % 2 === 0);
+    if (
+      (edge && around.length === 1 && roll() < 0.5) ||
+      (around.length === 2 && around[0] === -around[1] && roll() < loops / 100)
+    ) {
+      cells[i] = T.FLOOR;
+      region.set(i, region.get(i + around[0]));
+    }
+  }
+  // Alternate pickup and delivery sites, preferring remote dead ends for hard puzzles.
+  for (let j = 0; j < 2 * pairs; j++) {
+    const available = free();
+    const target = (j + 1) / (2 * pairs + 1);
+    const near = available.filter((i) => Math.abs(depth.get(i) / spine.length - target) < 0.14);
+    const branches = available.filter((i) => !path.has(i) && sides(i).length <= 1);
+    const pool = roll() < difficulty / 11 && branches.length ? branches : near;
+    place(pick(pool.length ? pool : available), j % 2 ? T.CONTAINER : T.PLUTONIUM);
+  }
+  if (active(4)) for (const t of FAMILIES[4][1]) place(pick(free()), t);
+  if (active(5)) {
+    const lasers = FAMILIES[5][1].slice(0, 4);
+    for (let i = 0; i < Math.max(complexity === 6 ? lasers.length : 1, Math.ceil(difficulty / 2)); i++) {
+      const open = spine.filter((j) => !cells[j]);
+      place(pick(open.length ? open : free()), lasers[i % 4]);
+    }
+  }
+  if (active(6)) {
+    // Recesses keep the two frames out of the walking path.
+    const sockets = Array.from(cells.keys()).filter(
+      (i) =>
+        interior(i) &&
+        i % STRIDE > 1 &&
+        i % STRIDE < w - 2 &&
+        [i - 1, i, i + 1].every((j) => cells[j] === T.WALL) &&
+        (!cells[i - STRIDE] || !cells[i + STRIDE]),
+    );
+    const warpRegion = (i) => region.get(i - STRIDE) ?? region.get(i + STRIDE);
+    const safe = sockets.filter((i) =>
+      [-STRIDE, STRIDE].every(
+        (d) => !region.has(i + d) || (!barriers.has(i + d) && region.get(i + d) === warpRegion(i)),
+      ),
+    );
+    const partners = (a) => safe.filter((i) => Math.abs(i - a) > 3 && warpRegion(i) === warpRegion(a));
+    const a = pick(safe.filter((i) => partners(i).length)),
+      b = pick(partners(a));
+    if (b !== undefined) {
+      for (const [i, j] of [
+        [a, b],
+        [b, a],
+      ])
+        map
+          .placeWarpStructure(i % STRIDE, Math.floor(i / STRIDE))
+          .addWarpLink(i % STRIDE, Math.floor(i / STRIDE), j % STRIDE, Math.floor(j / STRIDE));
+    }
+  }
+  // Hazards go on side spurs. Solver rejects any arrangement that severs a delivery.
+  const dangers = [];
+  if (active(5)) dangers.push(T.SKULL_HAZARD);
+  if (active(6)) dangers.push(T.ALIEN_DROID_NORMAL, T.ALIEN_DROID_FAST);
+  for (const t of dangers) {
+    const spurs = free().filter(
+      (i) => !path.has(i) && dirs.filter((d) => cells[i + d] !== T.WALL).length === 1,
+    );
+    // If there are no spare dead ends, turn a wall facing the route into a hazard.
+    const facing = spurs.length
+      ? spurs
+      : Array.from(cells.keys()).filter(
+          (i) => interior(i) && cells[i] === T.WALL && dirs.some((d) => cells[i + d] === T.FLOOR),
+        );
+    place(pick(facing), t);
+  }
+  map.title = ["Nexus", "Orbit", "Helix", "Prisma", "Zenit", "Sektor"][index % 6] + " " + (index + 1);
+  return { ...map.toZoneData(), area: { width: w, height: h }, generator: { ...cfg, index } };
+}
+function proposeZones(cfg, progress = () => {}) {
+  const results = [];
+  for (let i = 0; i < cfg.attempts; i++) {
+    progress(i + 1);
+    const zone = candidate(cfg, i);
+    const answer = solveZone(zone, 20000);
+    if (!answer.moves) continue;
+    const puzzle = new Puzzle(zone);
+    const frames = puzzle.replay(answer.moves);
+    if (!puzzle.won(frames.at(-1))) continue;
+    const unique = new Set(frames.map((f) => f.pos)).size;
+    const detour = frames.length - unique;
+    const score = unique + detour * 1.6 + Math.sqrt(answer.visited);
+    const types = new Set(zone.playfield_bytes);
+    const missing = FAMILIES.slice(1, cfg.complexity + 1)
+      .filter((_, i) => !cfg.disabled.includes(i + 1))
+      .flatMap(([, tiles]) => tiles)
+      .filter((t) => !types.has(t)).length;
+    results.push({ zone, ...answer, score, detour, missing });
+  }
+  // Select a difficulty band across the solved candidates of this exact size.
+  results.sort((a, b) => a.score - b.score);
+  const target = ((cfg.difficulty - 1) / 9) * (results.length - 1);
+  return results
+    .map((r, i) => ({ ...r, rank: Math.abs(i - target) }))
+    .sort((a, b) => a.missing - b.missing || a.rank - b.rank)
+    .slice(0, 3);
+}
+
+
+  // =========================================================================
+  // Module: editor/StudioView.js
+  // =========================================================================
+
+// Compact symbols keep the map readable at 62 columns. Palette and board use the same atlas.
+const ICONS = {
+  0: ["Boden", "#688096", "M6 6h12v12H6z"],
+  1: ["Wand", "#afc3d9", "M3 5h18v14H3z M3 12h18 M9 5v7 M15 12v7"],
+  2: ["Warp L", "#c69bff", "M15 3H7v18h8"],
+  3: ["Warp R", "#c69bff", "M9 3h8v18H9"],
+  4: ["Key", "#ffd468", "M11 13a5 5 0 1 1 2-2l8 8-2 2-3-3-2 2-2-2 2-2z"],
+  5: ["Kapsel", "#65dcf4", "M5 11l6-6a6 6 0 0 1 8 8l-6 6a6 6 0 0 1-8-8 M8 8l8 8"],
+  6: ["Kern", "#baff5a", "M12 2l9 10-9 10-9-10z M12 9l2 3-2 3-2-3z"],
+  7: ["Tür", "#ffbe68", "M6 21V4h12v17 M9 12h2"],
+  8: ["Warp", "#c79bff", "M12 2a10 10 0 1 1-9 6 M8 8a6 6 0 1 1 0 8 M12 11v2"],
+  9: ["Schloss", "#ffd468", "M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"],
+  10: ["L1 A", "#ff7478", "M4 3v18 M20 3v18 M4 12h16"],
+  11: ["Start", "#5ef1dd", "M5 3l16 9-16 9z"],
+  13: ["L1 B", "#ff7478", "M4 3v18 M20 3v18 M4 12h4 M16 12h4"],
+  14: ["L2 A", "#ffa284", "M4 3v18 M20 3v18 M4 9h16 M4 15h16"],
+  15: ["L2 B", "#ffa284", "M4 3v18 M20 3v18 M4 9h5 M4 15h5 M15 9h5 M15 15h5"],
+  16: ["Tank", "#58caff", "M5 5q7-4 14 0v14q-7 4-14 0z M5 6q7 4 14 0 M5 16q7 4 14 0"],
+  17: ["Matte", "#f3acff", "M2 12l10-7 10 7-10 7z M8 8l10 7 M6 16l10-7"],
+  19: ["Zeit", "#7bdcfa", "M12 4a9 9 0 1 0 .1 0 M12 8v5l4 2 M10 1h4"],
+  20: ["Bonus", "#9ad7ff", "M8 8a4.5 4.5 0 1 1 6 4q-2 1-2 4 M12 20v1"],
+  21: ["Spaten", "#ff9c5e", "M5 4l4 4-2 2-4-4z M8 9l6 6 M10 17l7-7 4 5v6h-6z"],
+  22: ["Ziel", "#ff82c0", "M12 3H4v18h8 M9 12h12 M16 7l5 5-5 5"],
+  23: ["Feld", "#f3acff", "M14 2L5 14h6l-1 8 9-13h-6z"],
+  24: ["Gefahr", "#ff727e", "M7 17a8 8 0 1 1 10 0v4H7z M9 10v2 M15 10v2 M12 18v3"],
+  25: ["Erde", "#ff9c5e", "M3 5h18v14H3z M10 5l4 5-5 3 4 6"],
+  26: ["Droid", "#fa767f", "M4 8h16v12H4z M12 3v5 M9 12v3 M15 12v3"],
+  27: ["Turbo", "#ff525e", "M7 8h14v12H7z M14 3v5 M11 12v3 M17 12v3 M2 11h2 M1 16h3"],
+};
+
+const studioPaths = new Map();
+function symbol(ctx, t, x, y, size, highlight = false) {
+  const [, color, path] = ICONS[t] || ICONS[20];
+  if (!studioPaths.has(path)) studioPaths.set(path, new Path2D(path));
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(size / 24, size / 24);
+  ctx.lineWidth = 2.2;
+  ctx.lineCap = ctx.lineJoin = "round";
+  ctx.strokeStyle = color;
+  if (highlight) {
+    ctx.fillStyle = color + "25";
+    ctx.fillRect(0, 0, 24, 24);
+  }
+  if (t === 6 || t === 11) {
+    ctx.fillStyle = color;
+    ctx.fill(studioPaths.get(path), "evenodd");
+    ctx.strokeStyle = "#16222b";
+    ctx.lineWidth = 0.7;
+  }
+  ctx.stroke(studioPaths.get(path));
+  ctx.restore();
+}
+function paintBoard(canvas, puzzle, state, route = [], mini = false) {
+  const { width: w, height: h } = puzzle;
+  const u = mini ? 8 : 40;
+  if (canvas.width !== w * u) canvas.width = w * u;
+  if (canvas.height !== h * u) canvas.height = h * u;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#101823";
+  ctx.fillRect(0, 0, w * u, h * u);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = y * STRIDE + x,
+        t = puzzle.tile(state, i);
+      const a = x * u,
+        b = y * u;
+      if (t === 1) {
+        ctx.fillStyle = mini ? "#44566c" : "#37485d";
+        ctx.fillRect(a + 1, b + 1, u - 2, u - 2);
+        if (!mini) {
+          ctx.fillStyle = "#50647c";
+          ctx.fillRect(a + 1, b + 1, u - 2, 3);
+          ctx.fillStyle = "#283748";
+          ctx.fillRect(a + 1, b + u - 5, u - 2, 4);
+        }
+      } else {
+        ctx.strokeStyle = "#1d2938";
+        ctx.strokeRect(a, b, u, u);
+        if (!t) continue;
+        if (mini) {
+          ctx.fillStyle = ICONS[t]?.[1] || "#fff";
+          ctx.fillRect(a, b, u, u);
+        } else {
+          if (puzzle.timed && [10, 13, 14, 15].includes(t)) {
+            ctx.fillStyle = puzzle.open(t, state.phase) ? "#55ef94" : "#ff4455";
+            ctx.fillRect(a + 3, b + u - 5, u - 6, 4);
+          }
+          symbol(ctx, t, a + 2, b + 2, u - 4, true);
+        }
+      }
+    }
+  if (route.length) {
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = "#c1fc6dc4";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    let last = -1000;
+    for (const { pos } of route) {
+      const d = Math.abs(last - pos);
+      ctx[d === 1 || d === STRIDE ? "lineTo" : "moveTo"](
+        ((pos % STRIDE) + 0.5) * u,
+        (Math.floor(pos / STRIDE) + 0.5) * u,
+      );
+      last = pos;
+    }
+    ctx.stroke();
+  }
+  if (!mini) {
+    const x = ((state.pos % STRIDE) + 0.5) * u,
+      y = (Math.floor(state.pos / STRIDE) + 0.5) * u;
+    ctx.strokeStyle = state.load ? "#bcf75e" : "#5ef1dd";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(x - u / 2 + 1, y - u / 2 + 1, u - 2, u - 2);
+    if (state !== puzzle.start) {
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.beginPath();
+      ctx.arc(x, y, 11, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+}
+function paintPalette(element, entries, select) {
+  for (const item of entries) {
+    const btn = document.createElement("button"),
+      icon = document.createElement("canvas");
+    icon.width = icon.height = 48;
+    symbol(icon.getContext("2d"), item.id, 0, 0, 48);
+    btn.title = item.label;
+    btn.dataset.tile = item.id;
+    btn.append(icon, ICONS[item.id][0]);
+    btn.onclick = () => select(item);
+    element.append(btn);
+  }
+}
+
+
+  // =========================================================================
   // Module: editor/LevelEditorController.js
   // =========================================================================
-/**
- * src/editor/LevelEditorController.js
- * Clean MVC Level Editor Controller for Zone X.
- * Uses LevelMap, EDITOR_PALETTE_CATALOG, and TileType enumerations
- * for structured 62x32 level design, procedural generation, and JSON Import/Export.
- */
+
+
+
 
 
 
 const STORAGE_KEY = "zonex_custom_levels_v1";
+const ui = (id) => document.getElementById(id);
+const numberAt = (id) => Number(ui(id).value);
+const slotNumber = () => GridConfig.FIRST_CUSTOM_ZONE + numberAt("editor-slot-select");
 class LevelEditorController {
   constructor(app) {
     this.app = app;
-    this.bundle = app.bundle;
-    this.width = GridConfig.WIDTH;
-    this.height = GridConfig.HEIGHT;
-
-    this.selectedTile = TileType.WALL;
-    this.paintTile = TileType.WALL;
-    this.isPointerDown = false;
-    this.customSlots = this.loadCustomSlotsFromStorage();
-
-    this.modal = document.getElementById("editor-modal");
-    this.canvas = document.getElementById("editor-canvas");
-    this.ctx = this.canvas ? this.canvas.getContext("2d") : null;
-    this.paletteContainer = document.getElementById("editor-palette");
-    this.statusEl = document.getElementById("editor-status");
-
-    this.levelMap = new LevelMap({
-      zoneNumber: GridConfig.FIRST_CUSTOM_ZONE,
-      title: "CUSTOM LEVEL 1",
-      subtitle: "Erstellt im Zone X Level-Editor",
-      palette: PalettePreset.TWIN_REACTORS,
-      playerSpawn: { x: 6, y: 6 },
-      exitPortal: { x: 55, y: 25 },
-    });
-
-    this.initBlankLevel();
-    this.bindEditorUI();
+    this.modal = ui("editor-modal");
+    this.canvas = ui("editor-canvas");
+    this.embeddedWorker = ui("standalone-worker");
+    this.customSlots = Array(GridConfig.CUSTOM_SLOT_COUNT).fill(null);
+    try {
+      const slots = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      if (Array.isArray(slots) && slots.length === this.customSlots.length)
+        this.customSlots = slots.map((z) => {
+          try {
+            validateZone(z);
+            return z;
+          } catch {
+            return null;
+          }
+        });
+    } catch {
+      /* Local storage may be unavailable for file URLs. */
+    }
+    this.undo = [];
+    this.redo = [];
+    this.tool = "pen";
+    this.tile = TileType.WALL;
+    this.zoom = 1;
   }
 
   initUI() {
-    this.renderPaletteButtons();
-    this.renderEditorCanvas();
-    this.updateEditorStats();
-  }
-
-  loadCustomSlotsFromStorage() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length === GridConfig.CUSTOM_SLOT_COUNT) {
-          return parsed;
-        }
-      }
-    } catch (_) {
-      // Ignore storage access errors
-    }
-    return [null, null, null, null, null];
-  }
-
-  saveCustomSlotsToStorage() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.customSlots));
-    } catch (_) {
-      // Ignore storage access errors
-    }
-  }
-
-  initBlankLevel() {
-    this.levelMap.initializeBlankWithOuterWalls(TileType.FLOOR);
-    this.levelMap.setPlayerSpawn(6, 6);
-    this.levelMap.setExitPortal(55, 25);
-    this.levelMap.setTile(15, 6, TileType.PLUTONIUM);
-    this.levelMap.setTile(45, 25, TileType.CONTAINER);
-  }
-
-  loadZoneIntoEditor(zoneData) {
-    if (!zoneData || !zoneData.playfield_bytes) return;
-    this.levelMap.tiles.set(zoneData.playfield_bytes.map((b) => b & 0x1F));
-    if (Array.isArray(zoneData.colors) && zoneData.colors.length >= 4) {
-      this.levelMap.palette = zoneData.colors.slice(0, 4);
-    }
-    if (zoneData.player_start) {
-      this.levelMap.setPlayerSpawn(zoneData.player_start.x, zoneData.player_start.y);
-    }
-    if (zoneData.exit_pos) {
-      this.levelMap.setExitPortal(zoneData.exit_pos.x, zoneData.exit_pos.y);
-    }
-    this.renderEditorCanvas();
-    this.updateEditorStats();
-  }
-
-  buildZoneData(zoneNumber = GridConfig.FIRST_CUSTOM_ZONE, title = "CUSTOM EDITOR ZONE") {
-    this.levelMap.zoneNumber = zoneNumber;
-    this.levelMap.title = title;
-    this.levelMap.subtitle = "Erstellt im Zone X Level-Editor";
-
-    const warpPads = [];
-    for (let y = 0; y < this.height; y++) {
-      for (let x = 0; x < this.width; x++) {
-        if (this.levelMap.getTile(x, y) === TileType.WARP_PAD) {
-          warpPads.push({ x, y });
-        }
-      }
-    }
-
-    this.levelMap.warpGates = [];
-    if (warpPads.length >= 2) {
-      for (let i = 0; i < warpPads.length; i++) {
-        const src = warpPads[i];
-        const dst = warpPads[(i + 1) % warpPads.length];
-        this.levelMap.addWarpLink(src.x, src.y, dst.x, dst.y);
-      }
-    }
-
-    return this.levelMap.toZoneData();
-  }
-
-  generateProceduralLevel() {
-    this.initBlankLevel();
-    const palettes = [
-      PalettePreset.TWIN_REACTORS,
-      PalettePreset.EXCAVATION_GOLD,
-      PalettePreset.QUANTUM_LABYRINTH,
-      PalettePreset.BRIDGE_BUILDER,
-      PalettePreset.OMEGA_CORE,
-    ];
-    this.levelMap.palette = palettes[Math.floor(Math.random() * palettes.length)].slice();
-
-    for (const vx of [20, 41]) {
-      this.levelMap.drawVerticalLine(vx, 1, this.height - 2, TileType.WALL);
-      this.levelMap.setTile(vx, 7, TileType.LASER_DOOR_1A);
-      this.levelMap.setTile(vx, 15, TileType.LOCKED_DOOR);
-      this.levelMap.setTile(vx, 24, TileType.LASER_DOOR_2A);
-    }
-
-    for (const hy of [11, 21]) {
-      this.levelMap.drawHorizontalLine(1, this.width - 2, hy, TileType.WALL);
-      this.levelMap.setTile(10, hy, TileType.CRUMBLY_DIRT);
-      this.levelMap.setTile(30, hy, TileType.LASER_DOOR_1B);
-      this.levelMap.setTile(51, hy, TileType.LASER_DOOR_2B);
-    }
-
-    for (let y = 3; y <= 8; y++) {
-      for (let x = 23; x <= 38; x++) {
-        if ((x + y) % 2 === 0) this.levelMap.setTile(x, y, TileType.CRUMBLY_DIRT);
-      }
-    }
-    this.levelMap.setTile(14, 5, TileType.SPADE);
-
-    this.levelMap.drawVerticalLine(30, 22, this.height - 2, TileType.FORCEFIELD);
-    this.levelMap.setTile(26, 16, TileType.INSULATING_MAT);
-    this.levelMap.setTile(28, 16, TileType.INSULATING_MAT);
-
-    this.levelMap.placeWarpStructure(10, 4);
-    this.levelMap.placeWarpStructure(51, 27);
-
-    for (const [px, py] of [
-      [10, 8],
-      [30, 5],
-      [50, 6],
-      [10, 26],
-    ]) {
-      this.levelMap.setTile(px, py, TileType.PLUTONIUM);
-    }
-
-    for (const [cx, cy] of [
-      [48, 24],
-      [52, 24],
-      [48, 28],
-      [52, 28],
-    ]) {
-      this.levelMap.setTile(cx, cy, TileType.CONTAINER);
-    }
-
-    this.levelMap.setTile(10, 16, TileType.KEY);
-    this.levelMap.setTile(54, 6, TileType.KEY);
-    this.levelMap.setTile(50, 16, TileType.EXTRA_TIME);
-    this.levelMap.setTile(25, 26, TileType.RADIATION_CAPSULE);
-
-    this.levelMap.setTile(15, 15, TileType.ALIEN_DROID_NORMAL);
-    this.levelMap.setTile(35, 15, TileType.ALIEN_DROID_FAST);
-    this.levelMap.setTile(48, 15, TileType.ALIEN_DROID_NORMAL);
-    this.levelMap.setTile(15, 25, TileType.ALIEN_DROID_FAST);
-
-    this.levelMap.setPlayerSpawn(5, 5);
-    this.levelMap.setExitPortal(56, 26);
-
-    this.renderEditorCanvas();
-    this.updateEditorStats("Zufalls-Level erfolgreich generiert!");
-  }
-
-  applyPaintAt(tx, ty, tileId) {
-    if (!this.levelMap.isInBounds(tx, ty)) return;
-    const spawn = this.levelMap.playerSpawn;
-    const exit = this.levelMap.exitPortal;
-
-    if (tileId === TileType.PLAYER_START) {
-      this.levelMap.setTile(spawn.x, spawn.y, TileType.FLOOR);
-      this.levelMap.setPlayerSpawn(tx, ty);
-    } else if (tileId === TileType.EXIT_PORTAL) {
-      this.levelMap.setTile(exit.x, exit.y, TileType.FLOOR);
-      this.levelMap.setExitPortal(tx, ty);
-    } else if (tileId === TileType.WARP_PAD) {
-      const cx = Math.max(2, Math.min(this.width - 3, tx));
-      this.levelMap.placeWarpStructure(cx, ty);
-    } else {
-      if (tx === spawn.x && ty === spawn.y && tileId !== TileType.PLAYER_START) return;
-      if (tx === exit.x && ty === exit.y && tileId !== TileType.EXIT_PORTAL) return;
-      this.levelMap.setTile(tx, ty, tileId);
-    }
-    this.renderEditorCanvas();
-    this.updateEditorStats();
-  }
-
-  drawSingleMetaTile(ctx, tileId, destX, destY, scale = 1) {
-    const ram = this.app.state.ram;
-    const pal = this.bundle.atari_pal_palette;
-    const colors = this.levelMap.palette;
-    const cMap = [
-      pal[0x00],
-      pal[colors[0] & 0xFE],
-      pal[colors[1] & 0xFE],
-      pal[colors[2] & 0xFE],
-      pal[colors[3] & 0xFE],
-    ];
-
-    const mb = 0x6D42 + (tileId & 0x1F) * 4;
-    const chars = [ram[mb], ram[mb + 1], ram[mb + 2], ram[mb + 3]];
-
-    for (let cy = 0; cy < 2; cy++) {
-      for (let cx = 0; cx < 2; cx++) {
-        const ch = chars[cy * 2 + cx];
-        const usePf3 = (ch & 0x80) !== 0;
-        const glyphIdx = ch & 0x7F;
-        for (let row = 0; row < 8; row++) {
-          const byte = this.bundle.charsets.in_game[glyphIdx * 8 + row] || 0;
-          for (let px = 0; px < 4; px++) {
-            const bp = (byte >> (6 - px * 2)) & 0x03;
-            const rgb =
-              bp === 0
-                ? cMap[0]
-                : bp === 1
-                  ? cMap[1]
-                  : bp === 2
-                    ? cMap[2]
-                    : usePf3
-                      ? cMap[4]
-                      : cMap[3];
-            ctx.fillStyle = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
-            ctx.fillRect(
-              destX + (cx * 8 + px * 2) * scale,
-              destY + (cy * 8 + row) * scale,
-              2 * scale,
-              1 * scale
-            );
-          }
-        }
-      }
-    }
-  }
-
-  renderEditorCanvas() {
-    if (!this.ctx || !this.canvas) return;
-    const w = this.width * 16;
-    const h = this.height * 16;
-    const img = this.ctx.createImageData(w, h);
-    const data = img.data;
-    const pal = this.bundle.atari_pal_palette;
-    const ram = this.app.state.ram;
-    const colors = this.levelMap.palette;
-
-    const c0 = pal[0x00];
-    const c1 = pal[colors[0] & 0xFE];
-    const c2 = pal[colors[1] & 0xFE];
-    const c3 = pal[colors[2] & 0xFE];
-    const c4 = pal[colors[3] & 0xFE];
-
-    for (let ty = 0; ty < this.height; ty++) {
-      for (let tx = 0; tx < this.width; tx++) {
-        const t = this.levelMap.getTile(tx, ty) & 0x1F;
-        const mb = 0x6D42 + t * 4;
-        for (let cy = 0; cy < 2; cy++) {
-          for (let cx = 0; cx < 2; cx++) {
-            const ch = ram[mb + cy * 2 + cx];
-            const usePf3 = (ch & 0x80) !== 0;
-            const glyphBase = (ch & 0x7F) * 8;
-            for (let row = 0; row < 8; row++) {
-              const byte = this.bundle.charsets.in_game[glyphBase + row] || 0;
-              const py = ty * 16 + cy * 8 + row;
-              for (let px = 0; px < 4; px++) {
-                const bp = (byte >> (6 - px * 2)) & 0x03;
-                const rgb =
-                  bp === 0 ? c0 : bp === 1 ? c1 : bp === 2 ? c2 : usePf3 ? c4 : c3;
-                const x0 = tx * 16 + cx * 8 + px * 2;
-                const idx = (py * w + x0) * 4;
-                data[idx] = rgb[0];
-                data[idx + 1] = rgb[1];
-                data[idx + 2] = rgb[2];
-                data[idx + 3] = 255;
-                data[idx + 4] = rgb[0];
-                data[idx + 5] = rgb[1];
-                data[idx + 6] = rgb[2];
-                data[idx + 7] = 255;
-              }
-            }
-          }
-        }
-      }
-    }
-    this.ctx.putImageData(img, 0, 0);
-
-    this.ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
-    this.ctx.lineWidth = 1;
-    for (let x = 0; x <= this.width; x++) {
-      this.ctx.beginPath();
-      this.ctx.moveTo(x * 16, 0);
-      this.ctx.lineTo(x * 16, h);
-      this.ctx.stroke();
-    }
-    for (let y = 0; y <= this.height; y++) {
-      this.ctx.beginPath();
-      this.ctx.moveTo(0, y * 16);
-      this.ctx.lineTo(w, y * 16);
-      this.ctx.stroke();
-    }
-  }
-
-  updateEditorStats(customMsg = "") {
-    if (!this.statusEl) return;
-    let plut = 0;
-    let cont = 0;
-    let robs = 0;
-    let warps = 0;
-
-    for (let i = 0; i < this.levelMap.tiles.length; i++) {
-      const t = this.levelMap.tiles[i];
-      if (t === TileType.PLUTONIUM) plut++;
-      else if (t === TileType.CONTAINER) cont++;
-      else if (t === TileType.ALIEN_DROID_NORMAL || t === TileType.ALIEN_DROID_FAST) robs++;
-      else if (t === TileType.WARP_PAD) warps++;
-    }
-
-    const spawn = this.levelMap.playerSpawn;
-    const exit = this.levelMap.exitPortal;
-    const base =
-      `Plutonium: ${plut} | Container: ${cont} | Gegner: ${robs} | ` +
-      `Teleporter: ${warps} | Start: (${spawn.x},${spawn.y}) | Exit: (${exit.x},${exit.y})`;
-    this.statusEl.textContent = customMsg ? `${customMsg}  —  ${base}` : base;
-  }
-
-  renderPaletteButtons() {
-    if (!this.paletteContainer) return;
-    this.paletteContainer.innerHTML = "";
-    EDITOR_PALETTE_CATALOG.forEach((item) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "editor-tile-btn" + (item.id === this.selectedTile ? " active" : "");
-      const iconCanvas = document.createElement("canvas");
-      iconCanvas.width = 24;
-      iconCanvas.height = 24;
-      const ictx = iconCanvas.getContext("2d");
-      this.drawSingleMetaTile(ictx, item.id, 4, 4, 1);
-      const span = document.createElement("span");
-      span.textContent = item.label;
-      btn.appendChild(iconCanvas);
-      btn.appendChild(span);
-      btn.addEventListener("click", () => {
-        this.selectedTile = item.id;
-        Array.from(this.paletteContainer.querySelectorAll(".editor-tile-btn")).forEach((b) =>
-          b.classList.remove("active")
-        );
-        btn.classList.add("active");
-      });
-      this.paletteContainer.appendChild(btn);
-    });
+    this.bindSettings();
+    this.bindLibrary();
+    this.bindSolver();
+    this.bindDrawing();
+    ui("btn-open-editor").onclick = () => this.openEditor();
+    ui("btn-editor-close").onclick = () => this.closeEditor();
+    ui("level-name").onchange = () => {
+      if (!this.zone) return;
+      this.zone.title = ui("level-name").value.trim() || "Mein Level";
+      ui("level-name").value = this.zone.title;
+      this.scheduleSave();
+    };
+    new ResizeObserver(() => this.fit()).observe(ui("stage"));
   }
 
   openEditor() {
-    if (!this.modal) return;
     this.modal.classList.remove("hidden");
-    this.renderPaletteButtons();
-    this.renderEditorCanvas();
-    this.updateEditorStats();
+    document.querySelector(".app-shell").inert = true;
+    this.app.input.pressedKeys.clear();
+    if (!this.zone) {
+      this.blank();
+      this.search(true);
+    }
+    this.fit();
+    this.canvas.focus({ preventScroll: true });
   }
 
   closeEditor() {
-    if (!this.modal) return;
+    this.cancelSearch();
+    this.stopPlayback();
     this.modal.classList.add("hidden");
+    document.querySelector(".app-shell").inert = false;
+    ui("btn-open-editor").focus({ preventScroll: true });
   }
 
-  bindEditorUI() {
-    const btnOpen = document.getElementById("btn-open-editor");
-    const btnClose = document.getElementById("btn-editor-close");
-    const btnPlay = document.getElementById("btn-editor-play");
-    const btnClear = document.getElementById("btn-editor-clear");
-    const btnRandom = document.getElementById("btn-editor-random");
-    const btnSaveSlot = document.getElementById("btn-editor-save-slot");
-    const btnExport = document.getElementById("btn-editor-export");
-    const btnImport = document.getElementById("btn-editor-import");
-    const fileImport = document.getElementById("editor-file-import");
-    const templateSelect = document.getElementById("editor-template-select");
-    const slotSelect = document.getElementById("editor-slot-select");
+  say(msg) {
+    ui("studio-message").textContent = msg;
+  }
 
-    if (btnOpen) {
-      btnOpen.addEventListener("click", () => this.openEditor());
-    }
-    if (btnClose) {
-      btnClose.addEventListener("click", () => this.closeEditor());
-    }
-    if (btnClear) {
-      btnClear.addEventListener("click", () => {
-        this.initBlankLevel();
-        this.renderEditorCanvas();
-        this.updateEditorStats("Leeres Level initialisiert.");
+  settings() {
+    const disabled = [];
+    ui("families")
+      .querySelectorAll("input")
+      .forEach((el, k) => {
+        if (!el.checked) disabled.push(k + 1);
       });
+    return {
+      width: numberAt("level-width"),
+      height: numberAt("level-height"),
+      difficulty: numberAt("difficulty"),
+      complexity: numberAt("complexity"),
+      pairs: numberAt("pairs"),
+      loops: numberAt("loops"),
+      attempts: numberAt("attempts"),
+      seed: ui("seed").value,
+      disabled,
+    };
+  }
+
+  bindSettings() {
+    for (const [name] of FAMILIES.slice(1)) {
+      const label = document.createElement("label"),
+        box = document.createElement("input"),
+        span = document.createElement("span");
+      box.type = "checkbox";
+      box.checked = true;
+      span.textContent = name;
+      label.append(box, span);
+      ui("families").append(label);
     }
-    if (btnRandom) {
-      btnRandom.addEventListener("click", () => {
-        this.generateProceduralLevel();
+    const sync = () => {
+      const cfg = this.settings();
+      ui("families")
+        .querySelectorAll("input")
+        .forEach((el, k) => (el.disabled = k >= cfg.complexity));
+      this.modal.querySelectorAll("output").forEach((out) => {
+        const id = out.getAttribute("for"),
+          v = numberAt(id);
+        out.textContent =
+          id === "difficulty"
+            ? v + " / 10"
+            : id === "complexity"
+              ? ["Basis", "Schlüssel", "Spaten", "Matten", "Boni", "Laser", "Alle"][v]
+              : id === "loops"
+                ? v + " %"
+                : v;
       });
+    };
+    this.sync = sync;
+    this.modal.querySelector(".studio-controls").oninput = () => {
+      if (this.task) this.cancelSearch();
+      sync();
+    };
+    sync();
+    ui("roll").onclick = () => {
+      this.cancelSearch();
+      ui("seed").value = "ZX-" + Math.floor(Math.random() * 1000000);
+    };
+    this.modal.querySelectorAll("[data-section]").forEach(
+      (b) =>
+        (b.onclick = () => {
+          this.modal.querySelector("." + b.dataset.section).scrollIntoView();
+        }),
+    );
+    ui("btn-editor-clear").onclick = () => this.blank();
+    ui("btn-editor-random").onclick = () => (this.task ? this.cancelSearch() : this.search(true));
+    ui("suggestions").textContent = "Noch keine Vorschläge";
+  }
+
+  blank() {
+    const { width, height } = this.settings();
+    const m = new LevelMap({ zoneNumber: slotNumber(), title: "Mein Level", fillTile: TileType.WALL });
+    m.fillRect(1, 1, width - 2, height - 2)
+      .setPlayerSpawn(1, 1)
+      .setExitPortal(width - 2, height - 2);
+    m.setTile(3, 2, TileType.PLUTONIUM).setTile(width - 4, height - 3, TileType.CONTAINER);
+    this.load({ ...m.toZoneData(), area: { width, height } });
+    this.say("Neue Karte. Stift wählen und auf dem Raster zeichnen.");
+  }
+
+  snapshot() {
+    this.undo.push(structuredClone(this.zone));
+    if (this.undo.length > 60) this.undo.shift();
+    this.redo = [];
+  }
+
+  history(from, to) {
+    if (!from.length) return;
+    to.push(this.zone);
+    this.load(from.pop(), null, false);
+    this.say("Bearbeitungsstand wiederhergestellt.");
+  }
+
+  load(zone, answer = null, remember = true) {
+    const area = validateZone(zone);
+    if (this.zone && remember) this.snapshot();
+    this.zone = structuredClone(zone);
+    const { player_start, exit_pos, playfield_bytes } = this.zone;
+    playfield_bytes[player_start.y * STRIDE + player_start.x] = TileType.PLAYER_START;
+    playfield_bytes[exit_pos.y * STRIDE + exit_pos.x] = TileType.EXIT_PORTAL;
+    this.zone.area = area;
+    this.zone.title = String(zone.title || "Zone " + zone.zone).slice(0, 60);
+    this.zone.warps ??= [];
+    ui("level-name").value = this.zone.title;
+    ui("level-width").value = area.width;
+    ui("level-height").value = area.height;
+    const cfg = zone.generator;
+    if (cfg && typeof cfg.seed === "string" && Array.isArray(cfg.disabled)) {
+      for (const id of ["difficulty", "complexity", "loops", "pairs", "seed", "attempts"]) {
+        if (id !== "attempts" || [6, 12, 24, 48].includes(cfg[id])) ui(id).value = cfg[id];
+      }
+      ui("families")
+        .querySelectorAll("input")
+        .forEach((el, k) => (el.checked = !cfg.disabled.includes(k + 1)));
     }
-    if (templateSelect) {
-      templateSelect.addEventListener("change", () => {
-        const val = parseInt(templateSelect.value, 10);
-        if (!val) return;
-        const zData = this.app.getZoneDataByNumber(val);
-        if (zData) {
-          this.loadZoneIntoEditor(zData);
-          this.renderPaletteButtons();
-          this.updateEditorStats(`Vorlage Zone ${val} geladen.`);
+    this.sync();
+    this.reset(answer);
+    this.fit();
+    this.scheduleSave();
+  }
+
+  buildZoneData() {
+    const z = this.zone;
+    const m = new LevelMap({
+      zoneNumber: slotNumber(),
+      title: z.title,
+      tiles: z.playfield_bytes,
+      playerSpawn: z.player_start,
+      exitPortal: z.exit_pos,
+      palette: z.colors,
+      warpGates: z.warps,
+    });
+    return { ...m.toZoneData(), area: z.area, generator: z.generator };
+  }
+
+  reset(answer = null) {
+    this.cancelSearch();
+    this.stopPlayback();
+    this.puzzle = new Puzzle(this.zone);
+    this.testState = null;
+    this.frames = answer?.moves ? this.puzzle.replay(answer.moves) : null;
+    this.index = 0;
+    ui("try").textContent = "2D-Test";
+    ui("dpad").hidden = true;
+    ui("replay").hidden = !this.frames;
+    ui("timeline").max = answer?.moves?.length || 0;
+    ui("show-path").checked = false;
+    ui("solve-state").textContent = this.frames
+      ? "✓ Lösbar"
+      : answer
+        ? answer.limited
+          ? "Offen"
+          : "Kein Weg"
+        : "Ungeprüft";
+    const metrics = ui("metrics");
+    metrics.replaceChildren();
+    for (const [label, value] of [
+      ["Züge", answer?.moves?.length],
+      ["Zustände", answer?.visited],
+      ["Kerne", this.puzzle.cores.length],
+    ]) {
+      const div = document.createElement("div"),
+        strong = document.createElement("strong");
+      strong.textContent = value ?? "–";
+      div.append(strong, label);
+      metrics.append(div);
+    }
+    ui("suggestions")
+      .querySelectorAll("button")
+      .forEach((b) => b.classList.remove("active"));
+    this.draw();
+  }
+
+  fit() {
+    if (!this.puzzle || !ui("stage").clientWidth) return;
+    const { width, height } = this.puzzle;
+    const unit =
+      Math.min((ui("stage").clientWidth - 34) / width, (ui("stage").clientHeight - 30) / height) *
+      this.zoom;
+    this.canvas.style.width = width * unit + "px";
+    this.canvas.style.height = height * unit + "px";
+  }
+
+  draw() {
+    const p = this.puzzle;
+    const state = this.testState || this.frames?.[this.index] || p.start;
+    const route = !this.testState && ui("show-path").checked && this.frames ? this.frames : [];
+    paintBoard(this.canvas, p, state, route);
+    ui("editor-status").textContent =
+      p.width + " × " + p.height + "  ·  " + p.cores.length + " Kerne  ·  " + p.bins.length + " Tanks";
+    ui("undo").disabled = !this.undo.length;
+    ui("redo").disabled = !this.redo.length;
+    ui("timeline").value = this.index;
+    const progress = this.testState
+      ? "2D-Test"
+      : this.frames
+        ? "Zug " + this.index + " / " + (this.frames.length - 1)
+        : "";
+    ui("inventory").textContent = progress
+      ? (p.won(state) ? "✓ Ziel erreicht! " : progress + " · ") +
+        state.left +
+        " offen · " +
+        (state.load ? "Kern · " : "") +
+        state.keys +
+        " Schlüssel · " +
+        state.mats +
+        " Matten" +
+        (state.spade ? " · Spaten" : "")
+      : "";
+  }
+
+  cancelSearch() {
+    if (!this.task) return;
+    this.task.worker?.terminate();
+    if (this.task.workerUrl) URL.revokeObjectURL(this.task.workerUrl);
+    this.task = null;
+    ui("btn-editor-random").textContent = "✦ Vorschläge generieren";
+    ui("solve").disabled = false;
+    this.say("Suche beendet.");
+  }
+
+  search(generate) {
+    const task = {};
+    this.task = task;
+    const data = generate ? { cfg: this.settings() } : { zone: this.buildZoneData() };
+    ui("btn-editor-random").textContent = "Suche abbrechen";
+    ui("solve").disabled = true;
+    this.say(generate ? "Varianten werden geprüft …" : "Suche eine Route …");
+    const progress = (n) => this.say("Prüfe Variante " + n + " von " + data.cfg.attempts + " …");
+    const finish = ({ result, error }) => {
+      if (this.task !== task) return;
+      this.cancelSearch();
+      if (error) return this.say(error);
+      if (!generate) {
+        this.reset(result);
+        this.say(result.reason || "Gelöst im 2D-Modell. Route abspielen oder einzelne Schritte prüfen.");
+      } else {
+        const panel = ui("suggestions");
+        panel.replaceChildren();
+        if (!result.length) return this.say("Keine Lösung im Suchbudget. Seed oder Suchumfang ändern.");
+        for (const candidate of result) {
+          const btn = document.createElement("button"),
+            thumb = document.createElement("canvas");
+          const text = document.createElement("span"),
+            sub = document.createElement("small");
+          const puzzle = new Puzzle(candidate.zone);
+          paintBoard(thumb, puzzle, puzzle.start, [], true);
+          text.textContent = candidate.zone.title;
+          sub.textContent = candidate.moves.length + " Züge · " + candidate.detour + " zurück";
+          sub.title = "Züge auf bereits besuchte Felder, inklusive Warten";
+          text.append(sub);
+          btn.append(thumb, text);
+          btn.onclick = () => {
+            this.load(candidate.zone, candidate);
+            btn.classList.add("active");
+            this.say(
+              candidate.missing && candidate.zone.generator.complexity === 6
+                ? "2D-Lösung geprüft. Für alle Bausteine eine größere Fläche wählen."
+                : "Im 2D-Modell gelöst. Mit „Route“ den Lösungsweg prüfen oder selbst spielen.",
+            );
+            if (matchMedia("(max-width:920px)").matches) this.modal.scrollTop = 0;
+          };
+          panel.append(btn);
         }
-      });
-    }
-    if (btnSaveSlot && slotSelect) {
-      btnSaveSlot.addEventListener("click", () => {
-        const slotIdx = Math.max(0, Math.min(4, parseInt(slotSelect.value, 10) || 0));
-        const zNum = GridConfig.FIRST_CUSTOM_ZONE + slotIdx;
-        const zData = this.buildZoneData(zNum, `CUSTOM LEVEL ${slotIdx + 1}`);
-        this.customSlots[slotIdx] = zData;
-        this.saveCustomSlotsToStorage();
-        this.app.refreshZoneDropdown();
-        this.updateEditorStats(`Gespeichert in Custom Slot ${slotIdx + 1} (Zone ${zNum})!`);
-      });
-    }
-    if (btnPlay) {
-      btnPlay.addEventListener("click", () => {
-        const slotIdx = slotSelect
-          ? Math.max(0, Math.min(4, parseInt(slotSelect.value, 10) || 0))
-          : 0;
-        const zNum = GridConfig.FIRST_CUSTOM_ZONE + slotIdx;
-        const zData = this.buildZoneData(zNum, `CUSTOM LEVEL ${slotIdx + 1}`);
-        this.customSlots[slotIdx] = zData;
-        this.saveCustomSlotsToStorage();
-        this.app.refreshZoneDropdown(zNum);
-        this.closeEditor();
-        this.app.loadAnyZone(zNum, 1, true);
-      });
-    }
-    if (btnExport) {
-      btnExport.addEventListener("click", () => {
-        const zData = this.buildZoneData(GridConfig.FIRST_CUSTOM_ZONE, "CUSTOM EXPORT LEVEL");
-        const blob = new Blob([JSON.stringify(zData, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "zonex_custom_level.json";
-        a.click();
-        URL.revokeObjectURL(url);
-      });
-    }
-    if (btnImport && fileImport) {
-      btnImport.addEventListener("click", () => fileImport.click());
-      fileImport.addEventListener("change", (e) => {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
-        const reader = new FileReader();
-        reader.onload = () => {
-          try {
-            const parsed = JSON.parse(String(reader.result));
-            this.loadZoneIntoEditor(parsed);
-            this.renderPaletteButtons();
-            this.updateEditorStats("Level-JSON erfolgreich importiert!");
-          } catch (_) {
-            this.updateEditorStats("Fehler beim Lesen der JSON-Datei.");
-          }
-        };
-        reader.readAsText(file);
-      });
-    }
-
-    if (this.canvas) {
-      const getTileCoords = (e) => {
-        const rect = this.canvas.getBoundingClientRect();
-        const scaleX = this.canvas.width / rect.width;
-        const scaleY = this.canvas.height / rect.height;
-        const tx = Math.floor(((e.clientX - rect.left) * scaleX) / 16);
-        const ty = Math.floor(((e.clientY - rect.top) * scaleY) / 16);
-        return { tx, ty };
+        panel.firstChild.click();
+      }
+    };
+    // The standalone HTML embeds the worker to avoid file:// module imports.
+    const fallback = () =>
+      setTimeout(() => {
+        if (this.task !== task) return;
+        try {
+          finish({ result: generate ? proposeZones(data.cfg, progress) : solveZone(data.zone) });
+        } catch (err) {
+          finish({ error: err.message });
+        }
+      }, 25);
+    if (!window.Worker || (!this.embeddedWorker && location.protocol === "file:")) return fallback();
+    try {
+      if (this.embeddedWorker) {
+        const script = new Blob([this.embeddedWorker.textContent], { type: "text/javascript" });
+        task.workerUrl = URL.createObjectURL(script);
+        task.worker = new Worker(task.workerUrl);
+      } else {
+        task.worker = new Worker("src/editor/SearchWorker.js", { type: "module" });
+      }
+      task.worker.onmessage = ({ data }) => (data.progress ? progress(data.progress) : finish(data));
+      task.worker.onerror = () => {
+        task.worker.terminate();
+        fallback();
       };
+      task.worker.postMessage(data);
+    } catch {
+      fallback();
+    }
+  }
 
-      this.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
-      this.canvas.addEventListener("mousedown", (e) => {
+  stopPlayback() {
+    clearInterval(this.timer);
+    this.timer = null;
+    ui("run").textContent = "▷ Route";
+  }
+
+  bindSolver() {
+    ui("solve").onclick = () => this.search(false);
+    const seek = (i) => {
+      this.stopPlayback();
+      this.index = Math.max(0, Math.min(this.frames.length - 1, i));
+      this.draw();
+    };
+    ui("back").onclick = () => seek(this.index - 1);
+    ui("next").onclick = () => seek(this.index + 1);
+    ui("timeline").oninput = () => seek(numberAt("timeline"));
+    ui("show-path").onchange = () => this.draw();
+    ui("run").onclick = () => {
+      if (this.timer) return this.stopPlayback();
+      if (this.index === this.frames.length - 1) this.index = 0;
+      ui("run").textContent = "Ⅱ Pause";
+      this.timer = setInterval(() => {
+        this.index++;
+        this.draw();
+        if (this.index === this.frames.length - 1) this.stopPlayback();
+      }, numberAt("speed"));
+    };
+    ui("speed").onchange = () => {
+      if (!this.timer) return;
+      this.stopPlayback();
+      ui("run").click();
+    };
+    ui("try").onclick = () => {
+      this.stopPlayback();
+      this.testState = this.testState ? null : this.puzzle.start;
+      ui("try").textContent = this.testState ? "Beenden" : "2D-Test";
+      ui("dpad").hidden = !this.testState;
+      ui("replay").hidden = !!this.testState || !this.frames;
+      this.say(
+        this.testState
+          ? "Pfeiltasten zum Bewegen, Leertaste zum Warten. Erst alle Kerne abliefern, dann zum Ziel."
+          : "Test beendet.",
+      );
+      this.draw();
+      this.canvas.focus({ preventScroll: true });
+    };
+    const step = (k) => {
+      if (!this.testState || this.puzzle.won(this.testState)) return;
+      const next = this.puzzle.move(this.testState, MOVES[k]);
+      if (!next) return this.say("Weg blockiert. Inventar und Laserphase prüfen.");
+      this.testState = next;
+      this.say(
+        this.puzzle.won(next)
+          ? "Ziel erreicht! Alle Kerne abgeliefert."
+          : "2D-Test · Pfeiltasten bewegen · Leertaste wartet",
+      );
+      this.draw();
+    };
+    ui("dpad")
+      .querySelectorAll("button")
+      .forEach((btn) => (btn.onclick = () => step(+btn.dataset.d)));
+    this.modal.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") return this.closeEditor();
+      if (e.target.matches("input,select")) return;
+      const k = ["ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft", " "].indexOf(e.key);
+      if (this.testState && k >= 0) {
         e.preventDefault();
-        this.isPointerDown = true;
-        this.paintTile = e.button === 2 ? TileType.FLOOR : this.selectedTile;
-        const { tx, ty } = getTileCoords(e);
-        this.applyPaintAt(tx, ty, this.paintTile);
+        step(k);
+      }
+      if ((e.ctrlKey || e.metaKey) && ["z", "y"].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        ui(e.shiftKey || e.key.toLowerCase() === "y" ? "redo" : "undo").click();
+      }
+    });
+  }
+
+  bindDrawing() {
+    const select = (item) => {
+      this.tile = item.id;
+      ui("brush-label").textContent = item.label;
+      ui("editor-palette")
+        .querySelectorAll("button")
+        .forEach((b) => b.classList.toggle("active", +b.dataset.tile === this.tile));
+    };
+    paintPalette(ui("editor-palette"), EDITOR_PALETTE_CATALOG, select);
+    select(EDITOR_PALETTE_CATALOG.find((item) => item.id === this.tile));
+    ui("undo").onclick = () => this.history(this.undo, this.redo);
+    ui("redo").onclick = () => this.history(this.redo, this.undo);
+    ui("zoom").onchange = () => {
+      this.zoom = numberAt("zoom");
+      this.fit();
+    };
+    const tools = ui("draw-tools").querySelectorAll("button");
+    for (const btn of tools)
+      btn.onclick = () => {
+        this.tool = btn.dataset.tool;
+        tools.forEach((b) => b.classList.toggle("active", b === btn));
+      };
+    const grid = (e) => {
+      const r = this.canvas.getBoundingClientRect();
+      return [
+        Math.floor(((e.clientX - r.left) * this.puzzle.width) / r.width),
+        Math.floor(((e.clientY - r.top) * this.puzzle.height) / r.height),
+      ];
+    };
+    let stroke;
+    const paint = (e) => {
+      const [x, y] = grid(e);
+      ui("coords").textContent = "X " + x + "  Y " + y;
+      if (!stroke || stroke.pointer !== e.pointerId) return;
+      const { sx, sy, tile, base } = stroke;
+      const { width: w, height: h } = this.puzzle;
+      if (x < 0 || y < 0 || x >= w || y >= h) return;
+      const z = this.zone;
+      if (this.tool !== "pen") {
+        z.playfield_bytes = base.slice();
+        z.player_start = { ...stroke.spawn };
+        z.exit_pos = { ...stroke.exit };
+      }
+      const cells = z.playfield_bytes;
+      const put = (a, b) => {
+        const i = b * STRIDE + a,
+          t = cells[i];
+        if (t === TileType.PLAYER_START || t === TileType.EXIT_PORTAL) return;
+        if (
+          tile === TileType.WARP_PAD &&
+          (a < 1 ||
+            a >= w - 1 ||
+            [cells[i - 1], cells[i + 1]].some((v) => [11, 22, 2, 3, 8].includes(v)))
+        )
+          return;
+        if ([2, 3, 8].includes(t)) {
+          const center = t === 2 ? i + 1 : t === 3 ? i - 1 : i;
+          if (cells[center - 1] === 2) cells[center - 1] = 0;
+          if (cells[center] === 8) cells[center] = 0;
+          if (cells[center + 1] === 3) cells[center + 1] = 0;
+        }
+        if (tile === 11 || tile === 22) {
+          const key = tile === 11 ? "player_start" : "exit_pos",
+            pos = z[key];
+          const other = tile === 11 ? z.exit_pos : z.player_start;
+          cells[pos.y * STRIDE + pos.x] =
+            other.x === pos.x && other.y === pos.y ? (tile === 11 ? 22 : 11) : 0;
+          z[key] = { x: a, y: b };
+        }
+        if (tile === 8) {
+          cells[i - 1] = 2;
+          cells[i + 1] = 3;
+        }
+        cells[i] = tile;
+      };
+      if ([11, 22, 8].includes(tile)) put(x, y);
+      else if (this.tool === "fill") {
+        const first = sy * STRIDE + sx,
+          match = cells[first];
+        const todo = [first],
+          seen = new Set(todo);
+        for (const i of todo) {
+          put(i % STRIDE, Math.floor(i / STRIDE));
+          for (const d of MOVES.slice(0, 4)) {
+            const j = i + d;
+            if (
+              !seen.has(j) &&
+              j >= 0 &&
+              j < h * STRIDE &&
+              j % STRIDE < w &&
+              Math.abs((i % STRIDE) - (j % STRIDE)) <= 1 &&
+              base[j] === match
+            ) {
+              seen.add(j);
+              todo.push(j);
+            }
+          }
+        }
+      } else if (this.tool === "box") {
+        for (let a = Math.min(x, sx); a <= Math.max(x, sx); a++) {
+          put(a, sy);
+          put(a, y);
+        }
+        for (let b = Math.min(y, sy); b <= Math.max(y, sy); b++) {
+          put(sx, b);
+          put(x, b);
+        }
+      } else {
+        const length = Math.max(1, Math.abs(sx - x), Math.abs(sy - y));
+        for (let k = 0; k <= length; k++)
+          put(Math.round(sx + ((x - sx) * k) / length), Math.round(sy + ((y - sy) * k) / length));
+        if (this.tool === "pen") {
+          stroke.sx = x;
+          stroke.sy = y;
+        }
+      }
+      const pads = [];
+      cells.forEach((v, i) => {
+        if (v === 8) pads.push(i);
       });
-      this.canvas.addEventListener("mousemove", (e) => {
-        if (!this.isPointerDown) return;
-        const { tx, ty } = getTileCoords(e);
-        this.applyPaintAt(tx, ty, this.paintTile);
+      const changed =
+        pads.length !== stroke.warps.length ||
+        stroke.warps.some((link) => cells[link.src_y * STRIDE + link.src_x] !== 8);
+      z.warps = changed
+        ? pads.length < 2
+          ? []
+          : pads.map((i, k) => {
+              const j = pads[(k + 1) % pads.length];
+              return {
+                src_x: i % STRIDE,
+                src_y: Math.floor(i / STRIDE),
+                dst_x: j % STRIDE,
+                dst_y: Math.floor(j / STRIDE),
+              };
+            })
+        : stroke.warps;
+      if (pads.length > GridConfig.MAX_WARP_GATES) {
+        this.zone = this.undo.pop();
+        stroke = null;
+        this.reset();
+        this.say("Maximal 24 Warp-Pads.");
+        return;
+      }
+      this.puzzle = new Puzzle(z);
+      this.draw();
+    };
+    this.canvas.oncontextmenu = (e) => e.preventDefault();
+    this.canvas.onpointerdown = (e) => {
+      if (stroke || this.testState || e.button === 1) return;
+      e.preventDefault();
+      this.canvas.setPointerCapture(e.pointerId);
+      this.snapshot();
+      clearTimeout(this.saveTimer);
+      this.reset();
+      this.say("Karte bearbeitet. Zum erneuten Prüfen den Solver starten.");
+      const [sx, sy] = grid(e);
+      stroke = {
+        sx,
+        sy,
+        pointer: e.pointerId,
+        tile: e.button === 2 ? 0 : this.tile,
+        base: this.zone.playfield_bytes.slice(),
+        spawn: this.zone.player_start,
+        exit: this.zone.exit_pos,
+        warps: this.zone.warps,
+      };
+      paint(e);
+    };
+    this.canvas.onpointermove = (e) => {
+      if (!stroke || this.tool !== "fill") paint(e);
+    };
+    this.canvas.onlostpointercapture = () => {
+      if (!stroke) return;
+      stroke = null;
+      this.reset();
+      this.scheduleSave();
+    };
+  }
+
+  bindLibrary() {
+    ui("editor-template-select").onchange = (e) => {
+      if (!e.target.value) return;
+      try {
+        this.load(this.app.getZoneDataByNumber(+e.target.value));
+        this.say("Vorlage geladen.");
+      } catch (err) {
+        this.say(err.message);
+      }
+      e.target.value = "";
+    };
+    ui("slot-load").onclick = () => {
+      const zone = this.customSlots[numberAt("editor-slot-select")];
+      if (!zone) return this.say("Dieser Slot ist leer.");
+      this.load(zone);
+      this.say("Lokaler Spielstand geladen.");
+    };
+    const saveSlot = (play) => {
+      const z = this.buildZoneData();
+      this.customSlots[numberAt("editor-slot-select")] = z;
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.customSlots));
+        this.say("Lokal gesichert in Slot " + (numberAt("editor-slot-select") + 1) + ".");
+      } catch {
+        this.say("Browserspeicher nicht verfügbar. Bitte JSON exportieren.");
+      }
+      this.app.refreshZoneDropdown(play ? z.zone : null);
+      if (play) {
+        this.closeEditor();
+        this.app.loadAnyZone(z.zone, 1, true);
+      }
+    };
+    ui("btn-editor-save-slot").onclick = () => saveSlot(false);
+    ui("btn-editor-play").onclick = () => saveSlot(true);
+    ui("btn-editor-export").onclick = () => {
+      const blob = new Blob([JSON.stringify(this.buildZoneData(), null, 2)], {
+        type: "application/json",
       });
-      window.addEventListener("mouseup", () => {
-        this.isPointerDown = false;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "zonex-" + this.zone.title.replace(/[^a-z0-9_-]+/gi, "-") + ".json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    };
+    ui("btn-editor-import").onclick = () => ui("editor-file-import").click();
+    ui("editor-file-import").onchange = async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      e.target.value = "";
+      try {
+        if (file.size > 262144) throw Error("Maximal 256 KiB.");
+        this.load(JSON.parse(await file.text()));
+        this.say("JSON geladen. Der Solver kann das Level jetzt prüfen.");
+      } catch (err) {
+        this.say("Import fehlgeschlagen. " + err.message);
+      }
+    };
+    if (this.embeddedWorker || location.protocol === "file:") {
+      ui("repo-save").hidden = true;
+      ui("autosave").closest("label").hidden = true;
+      ui("autosave").checked = false;
+      ui("repo-status").textContent = "Offline · Speichere deine Level als JSON-Datei.";
+      return;
+    }
+    ui("repo-save").onclick = () => this.saveRepo();
+    ui("autosave").onchange = () => this.scheduleSave();
+  }
+
+  scheduleSave() {
+    clearTimeout(this.saveTimer);
+    if (ui("autosave").checked) this.saveTimer = setTimeout(() => this.saveRepo(), 1500);
+  }
+
+  async saveRepo() {
+    clearTimeout(this.saveTimer);
+    const status = ui("repo-status");
+    status.textContent = "Speichere …";
+    try {
+      const response = await fetch("/api/levels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(this.buildZoneData()),
       });
+      if (!response.ok) throw Error();
+      const { path } = await response.json();
+      status.textContent = "Gesichert · " + path;
+      this.say(status.textContent);
+    } catch {
+      ui("autosave").checked = false;
+      status.textContent =
+        "Speichern fehlgeschlagen. Lokalen Server mit python3 studio.py starten oder JSON exportieren.";
+      this.say(status.textContent);
     }
   }
 }
@@ -7991,10 +8858,35 @@ class ZoneXApp {
     this.levelEditor.initUI();
     this.refreshZoneDropdown();
     this.bindUIControls();
-    this.initMeshStudioUI();
+    if (this.renderer.program) {
+      this.initMeshStudioUI();
+      this.webglCanvas.addEventListener("webglcontextlost", () => this.useClassicDisplay(), { once: true });
+    } else {
+      this.useClassicDisplay();
+    }
 
-    // Boot authentically into the Title Screen with 3D Showcase Backdrop
+    // Boot into the Title Screen with the available renderer.
     this.loadInteractiveScreen(ScreenMode.TITLE);
+  }
+
+  // The Atari canvas is already rendered for collision detection. Keep it
+  // visible on desktops that cannot create a WebGL context or link shaders.
+  useClassicDisplay() {
+    this.renderer.showcaseCompleteSetMode = false;
+    this.renderer.setRenderMode("classic_2d");
+    document.body.classList.add("no-webgl");
+    const mode = document.getElementById("ui-render-mode");
+    mode.value = "classic_2d";
+    mode.disabled = true;
+    mode.title = "WebGL ist nicht verfügbar. Das Spiel läuft in der 2D-Ansicht.";
+    document.querySelector(".brand h1 small").textContent = "ATARI 800XL & FM SYNTH";
+    document.getElementById("btn-editor-play").textContent = "▷ Spielen";
+    this.updateDisplayBadge();
+  }
+
+  updateDisplayBadge() {
+    const display = this.renderer.renderMode === "classic_2d" ? "KLASSIK 2D" : "3D WEBGL";
+    document.getElementById("ui-hz-badge").textContent = `${display} + FM SYNTH (${this.targetHz}Hz)`;
   }
 
   getZoneDataByNumber(zoneNumber) {
@@ -8089,10 +8981,7 @@ class ZoneXApp {
     if (btnHz) {
       btnHz.textContent = this.refreshStandard.buttonLabel;
     }
-    const badgeHz = document.getElementById("ui-hz-badge");
-    if (badgeHz) {
-      badgeHz.textContent = `3D WEBGL + FM SYNTH (${this.targetHz}Hz)`;
-    }
+    this.updateDisplayBadge();
     this._updateAudioButtonLabel();
   }
 
@@ -8214,6 +9103,7 @@ class ZoneXApp {
     if (renderModeSelect) {
       renderModeSelect.addEventListener("change", () => {
         this.renderer.setRenderMode(renderModeSelect.value);
+        this.updateDisplayBadge();
       });
     }
 
@@ -8406,6 +9296,14 @@ class ZoneXApp {
     window.addEventListener("keydown", (e) => {
       const tag = e.target && e.target.tagName ? e.target.tagName.toLowerCase() : "";
       if (tag === "input" || tag === "select" || tag === "textarea") return;
+      if (this.input.isEditorModalActive()) return;
+      // Start on the key press even when it falls entirely between engine frames.
+      const mode = this.state.currentScreenMode;
+      if (e.code === "Space" && (mode === ScreenMode.TITLE || mode === ScreenMode.FEATURES)) {
+        e.preventDefault();
+        if (!e.repeat) btnStart.click();
+        return;
+      }
       if (e.key === "f" || e.key === "F") {
         e.preventDefault();
         this.toggleFullscreen();
@@ -8761,9 +9659,11 @@ class ZoneXApp {
 
     const banner = document.getElementById("ui-zone-banner");
     if (banner) {
+      const classic = this.renderer.renderMode === "classic_2d";
       if (screenMode === ScreenMode.TITLE) {
-        banner.textContent =
-          "3D ORBITAL SHOWCASE / INTRO — DRÜCKE [SPACE / START], UM DIE MISSION ZU STARTEN";
+        banner.textContent = classic
+          ? "ZONE X · KLASSIK 2D — MISSION MIT „START MISSION“ STARTEN"
+          : "3D ORBITAL SHOWCASE / INTRO — DRÜCKE [SPACE / START], UM DIE MISSION ZU STARTEN";
       } else if (screenMode === ScreenMode.FEATURES) {
         banner.textContent =
           "FEATURES HOLOGRAMM-SCHAU — DRÜCKE [SPACE / START], UM ZONE ZU STARTEN";
@@ -8772,7 +9672,7 @@ class ZoneXApp {
       } else if (activeCustom) {
         banner.textContent = `${activeCustom.title} — ${activeCustom.subtitle || ""} | Plutonium: ${this.state.remainingPlutonium}`;
       } else {
-        banner.textContent = `ZONE ${String(gameZoneNum).padStart(2, "0")} [3D VOGELPERSPEKTIVE] — Plutonium: ${this.state.remainingPlutonium} | Matten: ${this.state.insulatingMatsCount}`;
+        banner.textContent = `ZONE ${String(gameZoneNum).padStart(2, "0")} [${classic ? "KLASSIK 2D" : "3D VOGELPERSPEKTIVE"}] — Plutonium: ${this.state.remainingPlutonium} | Matten: ${this.state.insulatingMatsCount}`;
       }
     }
   }
@@ -8818,6 +9718,11 @@ class ZoneXApp {
 
   startLoop() {
     const tick = (now) => {
+      if (this.input.isEditorModalActive()) {
+        this.lastFrameTimestamp = this.lastRenderTimestamp = now;
+        requestAnimationFrame(tick);
+        return;
+      }
       const dtRenderSec = Math.min(0.05, Math.max(0.001, (now - this.lastRenderTimestamp) * 0.001));
       this.lastRenderTimestamp = now;
 
@@ -8862,6 +9767,7 @@ async function bootstrapGfxRedesignZoneX() {
   }
   const app = new ZoneXApp(bundle);
   window.zoneXApp = app;
+  if (new URLSearchParams(location.search).has("editor")) app.levelEditor.openEditor();
   app.startLoop();
 }
 
