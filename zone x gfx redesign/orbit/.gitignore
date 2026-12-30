@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.blood-build/
+.sky-build/
+.film-build/

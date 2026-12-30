@@ -1,0 +1,71 @@
+/// ZONE X • ORBIT. Additive, tintable flipbooks. Each two-beat cycle is
+/// followed by a second, identical one so the seam can be tested at frame 30.
+namespace bloodshot.orbit_flux
+
+@derive(Copy)
+pub struct Flux { pub kind:i64, pub strength:f32, pub seed:f32 }
+
+priv fn settings(mut p:bloodshot.FilmParams) -> Flux fails { bloodshot.Error } {
+    let kind = p.integer(bloodshot.IntParam {
+        name:"kind",domain:.Sim,initial:0,min:0,max:5
+        help:"0 Ion, 1 Arc, 2 Impact, 3 Halo, 4 Vortex, 5 Vapour"
+    })?
+    let strength = p.float(bloodshot.FloatParam {
+        name:"power",domain:.Look,initial:1.0,min:0.1,max:1.9,help:"Radiance of the strokes"
+    })?
+    let seed = p.float(bloodshot.FloatParam {
+        name:"seed",domain:.Sim,initial:17.0,min:0.0,max:1000.0,help:"Phase of particle tracks"
+    })?
+    Flux { kind,strength:strength.to_f32(),seed:seed.to_f32() }
+}
+priv fn grid() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(96.0) }
+
+impl bloodshot.Painter for Flux {
+    fn draw(r:Flux,sample:bloodshot.Sample,mut stage:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>) {
+        let phase = (sample.t_ns%grid().beat_ns(2)).to_f32()/grid().beat_ns(2).to_f32()
+        let bg = v.style(ui.Style { bg:.Some(ui.Color.srgb(0u8,0u8,0u8,1.0)) })
+        v.stack("black",ui.Box { style:bg,w:ui.Sizing.Fill,h:ui.Sizing.Fill }) { mut v =>
+            let ink = bloodshot.Sketch.new()
+            if r.kind==0 { jet(mut ink,r,phase) }
+            else if r.kind==1 { lightning(mut ink,r,phase) }
+            else if r.kind==2 { shatter(mut ink,r,phase) }
+            else if r.kind==3 { orbit(mut ink,r,phase) }
+            else if r.kind==4 { twist(mut ink,r,phase) }
+            else { plume(mut ink,r,phase) }
+            v.canvas("spark",ui.Size { w:128.0,h:128.0 }, { mut c, _ =>
+                let _ = bloodshot.paint_sketch(ink,mut c)
+            })
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                bloom_threshold:0.16,bloom_intensity:0.19,bloom_radius_px:9.0
+            })
+        }
+    }
+}
+
+priv fn film(r:Flux) -> bloodshot.Scene<Flux> fails { bloodshot.Error } {
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Impulse")
+    seq.seek(grid().beat_ns(2))
+    let _ = seq.beat("Repeat")
+    seq.seek(grid().beat_ns(4))
+    bloodshot.Scene<Flux> {
+        title:"Orbit • Flux", duration_ns:grid().beat_ns(4), rig:r
+        spec:bloodshot.CanvasSpec {
+            width_px:bloodshot.EvenPx(256u32),height_px:bloodshot.EvenPx(256u32)
+            fps:bloodshot.Fps(24u32), shutter_samples:bloodshot.SubSamples(2u8)
+            shutter_deg:bloodshot.ShutterDeg(90u16),..bloodshot.CanvasSpec.hd1080p60()
+        }
+        tl:seq.compile_timeline()?,audio:[]
+    }
+}
+priv fn bind(mut p:bloodshot.FilmParams) -> Result<Flux,bloodshot.Error> {
+    try { .Ok(settings(mut p)?) } catch { e => .Err(e) }
+}
+priv fn build(r:Flux) -> Result<bloodshot.Scene<Flux>,bloodshot.Error> {
+    try { .Ok(film(r)?) } catch { e => .Err(e) }
+}
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        bloodshot.run_parametric_cli(std.os.args(),bind,build)
+    }
+}

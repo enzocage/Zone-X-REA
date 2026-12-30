@@ -1,0 +1,33 @@
+/// FORM. A broad softbox, a cool skylight and a small lacquer highlight,
+/// evaluated in linear light on the normals of the assembled object.
+/// Colour is baked once for identical matte inks in WebGL and the CPU path.
+namespace bloodshot.orbit
+
+@export("orbit_ink")
+pub fn ink(normals: [f32], mut colors: [f32], lacquer: f32) -> u32 {
+    if colors.len != normals.len || colors.len % 3 != 0 { return 0u32 }
+    for k in 0..(normals.len / 3) {
+        let j = 3 * k
+        let x = normals[j]
+        let y = normals[j + 1]
+        let z = normals[j + 2]
+        let fill = std.f32.max(0.0, y * 0.79 - x * 0.57 - z * 0.21)
+        let bounce = 0.5f32 + y * 0.5f32
+        let light = 0.19f32 + 0.194f32 * bounce + 0.804f32 * fill
+        let h = std.f32.max(0.0, -0.626f32*x + 0.770f32*y + 0.127f32*z)
+        let h4 = h*h*h*h
+        let h16 = h4*h4*h4*h4
+        let sheen = lacquer * (0.13f32*h16 + 0.68f32*h16*h16*h16*h16)
+        colors[j] = colors[j]*light + sheen
+        colors[j+1] = colors[j+1]*(light*0.973 + 0.012) + sheen*0.91
+        colors[j+2] = colors[j+2]*(light*0.888 + 0.095) + sheen*0.87
+    }
+    1u32
+}
+
+test "screen print keeps bright tops and separates both vertical faces" {
+    let n: [f32;9] = [0.0,1.0,0.0, -1.0,0.0,0.0, 0.0,0.0,1.0]
+    let c: [f32;9] = [1.0,1.0,1.0, 1.0,1.0,1.0, 1.0,1.0,1.0]
+    assert ink(n, mut c, 0.0) == 1u32
+    assert c[0] > c[3] && c[3] > c[6] && c[6] > 0.19
+}

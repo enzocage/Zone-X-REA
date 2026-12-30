@@ -666,6 +666,18 @@ export class LevelEditorController {
     };
     ui("btn-editor-save-slot").onclick = () => saveSlot(false);
     ui("btn-editor-play").onclick = () => saveSlot(true);
+    ui("btn-editor-orbit").onclick = () => {
+      // The fragment stays in the browser. Play an unsaved draft without
+      // overwriting a slot, including from file:// with isolated storage.
+      const level = this.buildZoneData();
+      const puzzle = new Puzzle(level);
+      if (!puzzle.cores.length || puzzle.bins.length < puzzle.cores.length)
+        return this.say("Setze mindestens einen Kern und einen Container pro Kern.");
+      if (puzzle.tiles.some((t, i) => t === TileType.WARP_PAD && !puzzle.pads.has(i)))
+        return this.say("Verbinde alle Warp-Pads vor dem Start.");
+      const fragment = encodeURIComponent(JSON.stringify(level));
+      window.open("orbit.html#studio=" + fragment, "_blank", "noopener");
+    };
     ui("btn-editor-export").onclick = () => {
       const blob = new Blob([JSON.stringify(this.buildZoneData(), null, 2)], {
         type: "application/json",

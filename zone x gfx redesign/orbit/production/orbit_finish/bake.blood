@@ -1,0 +1,55 @@
+/// BMSW retains the exact OpenPBR bake, including both normal fields. The
+/// sidecars store 16-bit masters from the unsqueezed physical samples.
+namespace bloodshot.orbit_finish
+
+priv fn word(mut out: Vec<u8>, v: f32) {
+    let n = (ui.clamp01(v)*65535.0+0.5).to_u32()
+    out.push((n & 255u32).to_u8())
+    out.push((n >> 8u32).to_u8())
+}
+
+priv fn emit(name: str, move data: Vec<u8>) needs { std.sys.Fs } fails { bloodshot.Error } {
+    try { std.sys.Fs.write("target/$name",data)? } catch {
+        std.sys.IoError { .. } => fail bloodshot.err(bloodshot.ErrorKind.Io,"Cannot write $name")
+    }
+}
+
+priv fn finish(id: i64, wear: f32, n: u32) needs { std.sys.Fs } fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let field = samples(id,wear,n)
+    let swatch = g.bake_pbr16(field.view_of(),n,n,1.0,1.0)?
+    let cached = bloodshot.encode_pbr_cache(g,swatch)?
+    emit("surface-$id.bmsw",std.bytes.Bytes.into_vec(move cached))?
+    let count = field.len()
+    let colour = Vec.with_capacity<u8>(count*6)
+    let orm = Vec.with_capacity<u8>(count*6)
+    let height = Vec.with_capacity<u8>(count*2)
+    let clear = Vec.with_capacity<u8>(count*2)
+    let minimum = field[0].height_m
+    for p in field.view_of() { minimum = std.f32.min(minimum,p.height_m) }
+    for p in field.view_of() {
+        word(mut colour,p.color.x)
+        word(mut colour,p.color.y)
+        word(mut colour,p.color.z)
+        word(mut orm,p.ao)
+        word(mut orm,p.roughness)
+        word(mut orm,p.metallic)
+        word(mut height,(p.height_m-minimum)/swatch.height_scale_m)
+        word(mut clear,p.coat_roughness)
+    }
+    emit("base-$id.rgb",move colour)?
+    emit("orm-$id.rgb",move orm)?
+    emit("height-$id.gray",move height)?
+    emit("coat-$id.gray",move clear)?
+}
+
+pub fn masters() -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        for id in 0i64..3i64 { finish(id,0.32,1024u32)? }
+        emit("observatory.hdr",observatory(2048u32).to_rgbe_bytes())?
+        emit("observatory-small.hdr",observatory(256u32).to_rgbe_bytes())?
+        0u8
+    } catch {
+        bloodshot.Error { detail, .. } => { std.sys.Stdio.eprintln("Orbit: $detail"); 1u8 }
+    }
+}

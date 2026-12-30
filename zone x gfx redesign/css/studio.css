@@ -538,3 +538,11 @@ body:has(.editor-modal:not(.hidden)) {
     flex: auto;
   }
 }
+
+@media (max-width: 1190px) {
+  .studio-title { display: none }
+}
+@media (max-width: 1070px) {
+  .studio-top .orbit-launch { flex: 0 0 auto }
+  .studio-top .studio-group { flex-wrap: wrap }
+}

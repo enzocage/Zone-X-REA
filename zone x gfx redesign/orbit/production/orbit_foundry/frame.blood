@@ -1,0 +1,138 @@
+/// Tooling shared across the four spaceframes. Grouping by finish also keeps
+/// the exported scene at seven indexed draws regardless of panel count.
+namespace bloodshot.orbit_foundry
+
+pub fn vec(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x,y,z) }
+pub fn at(x: f32, y: f32, z: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(vec(x,y,z)) }
+pub fn profile(r: f32, z: f32) -> bloodshot.Profile3D { bloodshot.profile3d(r,z) }
+
+pub struct Jig {
+    pub w: WorkOrder
+    pub sides: u64
+    pub shell: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub paint: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub keel: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub steel: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub visor: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub lamps: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub beacon: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+}
+
+pub fn panel(mut m: bloodshot.Mesh3D, size: bloodshot.V3, pose: bloodshot.Transform3D, fillet: f32) {
+    if fillet > 0.0 { m.push_beveled_box(size,fillet,1,pose) }
+    else { m.push_box_xform(size,pose,1.0) }
+}
+
+pub fn rod(mut m: bloodshot.Mesh3D, a: bloodshot.V3, b: bloodshot.V3, radius: f32, sides: u64) {
+    m.push_tube(a,b,bloodshot.TubeOptions { r0: radius, r1: radius, segments: sides })
+}
+
+/// A hard chine and a curved shoulder. Rings run noseward, CCW seen from +Z.
+priv fn station(z: f32, y: f32, x: f32, h: f32) -> Vec<bloodshot.V3> {
+    [
+        vec(x,y+0.12*h,z), vec(0.94*x,y+0.48*h,z), vec(0.7*x,y+0.91*h,z)
+        vec(0.57*x,y+h,z), vec(-0.57*x,y+h,z), vec(-0.7*x,y+0.91*h,z)
+        vec(-0.94*x,y+0.48*h,z), vec(-x,y+0.12*h,z)
+        vec(-x,y-0.31*h,z), vec(-0.72*x,y-0.93*h,z), vec(-0.58*x,y-h,z)
+        vec(0.58*x,y-h,z), vec(0.72*x,y-0.93*h,z), vec(x,y-0.31*h,z)
+    ]
+}
+
+priv fn chassis(mut j: Jig) {
+    let long = j.w.hull == 0
+    let nose = if long { 1.99 } else if j.w.hull == 1 { 1.45 } else { 1.65 }
+    let snub = if long { 0.16 } else { 0.38 }
+    let cap = bloodshot.LoftSpec { cap: true }
+    let xf = bloodshot.Transform3D {}
+    j.shell.push_mesh(bloodshot.mesh_loft([
+        station(-1.32,0.02,0.41,0.23), station(-1.23,0.02,0.51,0.31)
+        station(-0.87,0.05,0.59,0.35), station(-0.45,0.06,0.62,0.39)
+        station(0.14,0.04,0.6,0.37), station(0.74,0.02,0.49,0.30)
+        station(nose-0.24,-0.05,snub+0.05,0.178), station(nose-0.09,-0.055,snub,0.156)
+    ],cap),xf)
+    j.paint.push_mesh(bloodshot.mesh_loft([
+        station(nose-0.1,-0.055,snub+0.006,0.158), station(nose-0.031,-0.059,snub*0.94,0.148)
+        station(nose,-0.065,snub*0.83,0.122)
+    ],cap),xf)
+    j.keel.push_mesh(bloodshot.mesh_loft([
+        station(-1.42,-0.135,0.37,0.205), station(-1.27,-0.123,0.5,0.244)
+        station(-0.79,-0.154,0.564,0.27), station(0.21,-0.151,0.59,0.249)
+        station(0.71,-0.13,0.49,0.23), station(nose-0.15,-0.13,snub,0.123)
+    ],cap),xf)
+    // Dorsal fairing, a raised visor rim, and tinted pressure glass.
+    j.paint.push_mesh(bloodshot.mesh_loft([
+        station(-1.37,0.16,0.15,0.145), station(-1.15,0.26,0.21,0.15)
+        station(-0.64,0.35,0.28,0.143), station(-0.23,0.357,0.398,0.18)
+    ],cap), xf)
+    j.keel.push_mesh(bloodshot.mesh_loft([
+        station(-0.39,0.346,0.31,0.194), station(-0.17,0.366,0.422,0.236)
+        station(0.27,0.313,0.425,0.191), station(0.87,0.204,0.312,0.116)
+        station(1.09,0.142,0.218,0.096)
+    ],cap),xf)
+    j.visor.push_mesh(bloodshot.mesh_loft([
+        station(-0.31,0.443,0.235,0.102), station(-0.18,0.492,0.304,0.142)
+        station(0.02,0.479,0.36,0.211), station(0.29,0.427,0.356,0.204)
+        station(0.48,0.363,0.339,0.161), station(0.81,0.267,0.258,0.105)
+        station(1.0,0.196,0.17,0.057)
+    ],cap),xf)
+    let edge = if j.w.draft { 0.0 } else { 0.014 }
+    panel(mut j.keel,vec(0.84,0.135,0.112),at(0.0,-0.018,nose-0.054).scaled(snub*1.52,1.0,1.0),edge)
+    panel(mut j.lamps,vec(snub*1.092,0.029,0.018),at(0.0,-0.004,nose+0.009),0.0)
+    if j.w.draft { return }
+    // Narrow underside rails and repeated access panel hinges.
+    for side in [-1.0f32,1.0f32] {
+        panel(mut j.steel,vec(0.135,0.07,1.287),at(side*0.288,-0.397,-0.379),0.026)
+        for k in 0..3 {
+            let x = k.to_f32()
+            let width = if long { 0.483-x*0.021 } else { 0.476-x*0.012 }
+            let seat = at(width*side,0.024,0.756+x*0.069).pitch(-0.385)
+            panel(mut j.keel,vec(0.039,0.162,0.042),seat,0.009)
+        }
+    }
+    for i in 0..5 {
+        let n = i.to_f32()
+        panel(mut j.keel,vec(0.248+n*0.018,0.04,0.039),at(0.0,0.399+n*0.019,-1.15+n*0.125).pitch(-0.166),0.0)
+    }
+    for side in [-1.0f32,1.0f32] {
+        let x = 0.454*side
+        for i in 0..3 {
+            let z = -0.624+0.073*i.to_f32()
+            panel(mut j.steel,vec(0.135,0.066,0.032),at(x,0.348,z).rotated_about(vec(0.0,0.0,1.0),-0.56*side),0.0)
+        }
+        let a = vec(0.217*side,0.28,0.926)
+        let b = vec(0.393*side,0.512,0.15)
+        rod(mut j.steel,a,b,0.012,6)
+        rod(mut j.lamps,vec(0.292*side,0.369,0.651),vec(0.341*side,0.433,0.43),0.01,6)
+    }
+}
+
+pub fn assemble(w: WorkOrder, mut g: bloodshot.Geometry3D) -> Ship {
+    let j = Jig { w, sides: if w.draft { 10u64 } else { 32u64 } }
+    chassis(mut j)
+    spaceframe(mut j)
+    let shell = g.add(j.shell)
+    let paint = g.add(j.paint)
+    let keel = g.add(j.keel)
+    let steel = g.add(j.steel)
+    let visor = g.add(j.visor)
+    let lamps = g.add(j.lamps)
+    let beacon = g.add(j.beacon)
+    let config = fit(w,g)
+    Ship {
+        config, shell, paint, keel, steel, visor, lamps, beacon
+        card: g.add(bloodshot.Mesh3D.panel())
+        floor: g.add(cove())
+    }
+}
+
+/// Seamless 360-degree cove. A three-sided sweep would expose its edge on
+/// the return pass, just above the aft engines.
+priv fn cove() -> bloodshot.Mesh3D {
+    let path: Vec<bloodshot.Profile3D> = [profile(18.0,24.0)]
+    for i in 0..21 {
+        let a = std.f32.PI*0.5*i.to_f32()/20.0
+        path.push(profile(10.0+8.0*std.f32.cos(a),8.0-8.0*std.f32.sin(a)))
+    }
+    path.push(profile(0.0,0.0))
+    bloodshot.Mesh3D.lathe(path,80)
+}

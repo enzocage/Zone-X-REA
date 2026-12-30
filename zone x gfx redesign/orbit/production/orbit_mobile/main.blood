@@ -1,0 +1,129 @@
+/// ZONE X • FORM | Gallery of kinetic studies. Natural white, four inks.
+/// Pass --set studio=false at frame 0 for an unposed GLB with four pivots.
+namespace bloodshot.orbit_mobile
+
+@derive(Copy)
+pub struct Plan {
+    pub kind: i64
+    pub coat: i64
+    pub reach: f32
+    pub draft: bool
+    pub studio: bool
+    pub finish: f32
+}
+
+priv fn order(mut p: bloodshot.FilmParams) -> Plan fails { bloodshot.Error } {
+    let kind = p.integer(bloodshot.IntParam {
+        name: "kind", domain: .Geo, initial: 0, min: 0, max: 3
+        help: "0 Orbit, 1 Fan, 2 Wave, 3 Knot"
+    })?
+    let coat = p.integer(bloodshot.IntParam {
+        name: "coat", domain: .Look, initial: 0, min: 0, max: 2
+        help: "0 Primary, 1 Coast, 2 Dusk"
+    })?
+    let draft = p.boolean(bloodshot.BoolParam {
+        name: "draft", domain: .Geo, initial: false
+        help: "Coarse lathe and sweep for the small floating version"
+    })?
+    let reach = p.float(bloodshot.FloatParam {
+        name: "reach", domain: .Geo, initial: 1.0, min: 0.94, max: 1.15
+        help: "Radius or span of the composition"
+    })?
+    let finish = p.float(bloodshot.FloatParam {
+        name: "finish", domain: .Look, initial: 0.42, min: 0.0, max: 1.0
+        help: "Porcelain glaze from chalk to clearcoat"
+    })?
+    let studio = p.boolean(bloodshot.BoolParam {
+        name: "studio", domain: .Look, initial: true
+        help: "White reflector, softbox rig and articulated rotation"
+    })?
+    Plan { kind, coat, draft, studio, reach: reach.to_f32(), finish: finish.to_f32() }
+}
+
+@derive(Copy)
+pub struct Object {
+    pub plan: Plan
+    pub dark: bloodshot.MeshId
+    pub red: bloodshot.MeshId
+    pub blue: bloodshot.MeshId
+    pub gold: bloodshot.MeshId
+    pub paper: bloodshot.MeshId
+    pub card: bloodshot.MeshId
+}
+
+priv fn pigment(color: bloodshot.V3, w: Plan) -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: color, metallic: 0.05, roughness: 0.63-0.408*w.finish
+        clearcoat: 0.65*w.finish, coat_roughness: 0.19
+    }
+}
+
+priv fn grid() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(96.0) }
+
+priv fn expose(r: Object, mut s: bloodshot.Scene3D, time: f32) {
+    let w = r.plan
+    let center = v(0.0,0.0,0.0)
+    let up = v(0.0,1.0,0.0)
+    let z = v(0.0,0.0,1.0)
+    let eye = v(-1.6,2.1,8.0)
+    let lens = bloodshot.Camera3D.photograph(eye,center,eye.distance(center),0.21,0.371,0.0)
+    s.begin_shutter(lens,lens,bloodshot.Trace3D {
+        spp: 32u32, bounces: 4u32, sample_key: .Some(137u64), denoise_passes: 3u32
+        coverage_filter: 0.59, environment: v(0.339,0.32,0.31), exposure: 1.34
+    })
+    let neutral = at(0.0,0.0,0.0)
+    let angle = if w.studio { time*std.f32.TAU } else { 0.0f32 }
+    let pose = neutral.yaw(if w.kind == 2 { angle } else { 0.52*std.f32.sin(angle) })
+    let a = if w.kind == 0 { pose.rotated_about(z,angle) }
+        else if w.kind == 1 { pose.rotated_about(z,-angle) } else { pose }
+    let b = if w.kind == 0 { pose.pitch(angle) } else if w.kind == 2 { pose.yaw(-angle*2.0) } else { a }
+    let c = if w.kind == 0 { pose } else if w.kind == 2 { pose.yaw(angle) } else { a }
+    let red = if w.coat == 2 { v(0.825,0.058,0.35) } else if w.coat == 1 { v(0.01,0.501,0.438) } else { v(0.995,0.047,0.018) }
+    let blue = if w.coat == 2 { v(0.184,0.063,0.744) } else if w.coat == 1 { v(0.023,0.159,0.29) } else { v(0.017,0.06,0.906) }
+    let gold = if w.coat == 2 { v(0.962,0.281,0.055) } else if w.coat == 1 { v(0.487,0.849,0.997) } else { v(0.993,0.534,0.007) }
+    s.instance(r.dark,pose,pigment(v(0.011,0.012,0.02),w))
+    s.instance(r.red,a,pigment(red,w))
+    s.instance(r.blue,b,pigment(blue,w))
+    s.instance(r.gold,c,pigment(gold,w))
+    if !w.studio { return }
+    s.instance(r.paper,at(0.0,0.0,-3.39).pitch(1.57079633),bloodshot.Material3D {
+        albedo:v(0.55,0.51,0.43), emission:v(0.73,0.693,0.6), roughness:0.85
+    })
+    s.area_light(r.card,v(-4.2,5.0,3.8),center,up,3.0,3.72,v(228.0,220.0,199.0))
+    s.area_light(r.card,v(3.0,3.8,-1.7),center,up,2.4,1.2,v(37.0,58.0,109.0))
+}
+
+impl bloodshot.Painter for Object {
+    fn draw(r: Object, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("Gallery",ui.Box {w:ui.Sizing.Fill,h:ui.Sizing.Fill}) { mut _v =>
+            expose(r,mut stage.scene3d,bloodshot.secs(sample.t_ns)/bloodshot.secs(grid().beat_ns(8)))
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade { log_contrast: 1.21 })
+        }
+    }
+}
+
+priv fn film(w: Plan) -> bloodshot.Scene<Object> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let r = sculpt(w,mut g)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Rest")
+    seq.seek(grid().beat_ns(4))
+    let _ = seq.beat("Return")
+    seq.seek(grid().beat_ns(8))
+    bloodshot.Scene<Object> {
+        title: "Zone X • Form", duration_ns: grid().beat_ns(8), rig: r, geometry: move g
+        spec: bloodshot.CanvasSpec {fps:bloodshot.Fps(24u32),..bloodshot.CanvasSpec.hd1080p60()}
+        tl: seq.compile_timeline()?, audio: []
+    }
+}
+priv fn bind(mut p: bloodshot.FilmParams) -> Result<Plan,bloodshot.Error> {
+    try { .Ok(order(mut p)?) } catch { e => .Err(e) }
+}
+priv fn build(w: Plan) -> Result<bloodshot.Scene<Object>,bloodshot.Error> {
+    try { .Ok(film(w)?) } catch { e => .Err(e) }
+}
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        bloodshot.run_parametric_cli(std.os.args(),bind,build)
+    }
+}

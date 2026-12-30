@@ -55,6 +55,7 @@ body {
 
 .brand {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
@@ -820,3 +821,22 @@ body.fullscreen-active {
   border-radius: 4px;
 }
 
+
+.brand .orbit-launch,
+#btn-editor-orbit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(#ffdc63, #ffc12d);
+  border: 1px solid #ffdf71;
+  border-radius: 7px;
+  padding: 6px 12px;
+  text-decoration: none;
+  color: #221805;
+  font-size: 12px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.brand .orbit-launch:hover,
+#btn-editor-orbit:hover { background: #ffe48b; color: #100e07 }
+body[data-standalone] .orbit-launch { display: none !important }

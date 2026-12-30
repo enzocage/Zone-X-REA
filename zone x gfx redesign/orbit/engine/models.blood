@@ -1,0 +1,130 @@
+/// Zone X Orbit — bridge from Bloodshot's indexed Y-up meshes to WebGL.
+namespace bloodshot
+
+
+@export("orbit_curve")
+pub fn curve(kind: u32, t: f32) -> f32 {
+    let e = match kind {
+        0u32 => Ease.CubicInOut
+        1u32 => Ease.snap()
+        2u32 => Ease.BackOut
+        3u32 => Ease.whip()
+        4u32 => Ease.glide()
+        _ => Ease.QuadInOut
+    }
+    ease_at(e, t)
+}
+
+/// A chamfered machined bezel, underside to top, then back down the bore.
+priv fn bezel(inner: f32, outer: f32, height: f32, chamfer: f32, sides: u32) -> Mesh3D {
+    let h = height * 0.5
+    let r = std.f32.min(chamfer, std.f32.min(h, (outer - inner) * 0.5))
+    let profile = [
+        profile3d(inner + r, -h), profile3d(outer - r, -h),
+        profile3d(outer, r - h), profile3d(outer, h - r),
+        profile3d(outer - r, h), profile3d(inner + r, h),
+        profile3d(inner, h - r), profile3d(inner, r - h),
+        profile3d(inner + r, -h),
+    ]
+    Mesh3D.lathe_profile(profile, LatheOptions { segments: sides, crease_deg: 33.0 })
+}
+
+priv fn nozzle(sides: u32) -> Mesh3D {
+    let profile = [
+        profile3d(0.0, 0.08), profile3d(0.21, 0.08),
+        profile3d(0.31, -0.22), profile3d(0.35, -0.22),
+        profile3d(0.36, -0.18), profile3d(0.31, 0.04),
+        profile3d(0.32, 0.13), profile3d(0.39, 0.15),
+        profile3d(0.39, 0.2), profile3d(0.0, 0.2),
+    ]
+    Mesh3D.lathe_profile(profile, LatheOptions { segments: sides })
+}
+
+/// A six-sided energy crystal. Each plane gets its own normal and UV seam.
+priv fn crystal(radius: f32, height: f32) -> Mesh3D {
+    let m = Mesh3D {}
+    for i in 0..6 {
+        let u = i.to_f32() * std.f32.TAU / 6.0
+        let v = (i + 1).to_f32() * std.f32.TAU / 6.0
+        let a = v3(std.f32.cos(u) * radius, 0.0, -std.f32.sin(u) * radius)
+        let b = v3(std.f32.cos(v) * radius, 0.0, -std.f32.sin(v) * radius)
+        let top = v3(0.0, height * 0.19, 0.0)
+        let bottom = v3(0.0, -height * 0.12, 0.0)
+        m.push_quad([a.add(bottom), b.add(bottom), b.add(top), a.add(top)],
+            UV3D { u: 0.0, v: 0.3 }, UV3D { u: 1.0, v: 0.7 })
+        for k in 0..2 {
+            let p = if k == 0 { a.add(top) } else { b.add(bottom) }
+            let q = if k == 0 { b.add(top) } else { a.add(bottom) }
+            let tip = v3(0.0, height * (if k == 0 { 0.5f32 } else { -0.5f32 }), 0.0)
+            let n = q.sub(p).cross(tip.sub(p)).unit()
+            let j = m.positions.len()
+            m.vertex(p, n, 0.0, if k == 0 { 0.7 } else { 0.3 })
+            m.vertex(q, n, 1.0, if k == 0 { 0.7 } else { 0.3 })
+            m.vertex(tip, n, 0.5, if k == 0 { 1.0 } else { 0.0 })
+            m.triangle(j, j + 1, j + 2)
+        }
+    }
+    m
+}
+
+priv fn cable(span: f32, sag: f32, radius: f32) -> Mesh3D {
+    let m = Mesh3D {}
+    m.push_cable(v3(-span * 0.5, 0.0, 0.0), v3(span * 0.5, 0.0, 0.0),
+        CableOptions { sag, radius, steps: 12, segments: 6 })
+    m
+}
+
+/// Output words: vertex count, index count, interleaved XYZ/normal/UV, then indices.
+/// All indices are exactly representable because the bank holds fewer than 65536 vertices.
+@export("orbit_mesh")
+pub fn bake(kind: u32, a: f32, b: f32, c: f32, d: f32, detail: u32, mut out: [f32]) -> u32 {
+    let sides = std.num.clamp<u32>(detail, 3u32, 96u32)
+    let mesh = match kind {
+        0u32 => Mesh3D.slab_segs(v3(a, b, c), d, std.num.min<u64>(4, detail.to_u64()))
+        1u32 => bezel(a, b, c, d, sides)
+        2u32 => Mesh3D.cylinder(a, b, sides.to_u64(), true)
+        3u32 => Mesh3D.sphere(a, std.num.min<u64>(2, detail.to_u64()))
+        4u32 => mesh_torus(a, b, sides.to_u64(), 8)
+        5u32 => crystal(a, b)
+        6u32 => nozzle(sides)
+        7u32 => cable(a, b, c)
+        8u32 => Mesh3D.icosphere(a, std.num.min<u32>(3u32, detail))
+        _ => { return 0u32 }
+    }
+    let nv = mesh.positions.len()
+    let ni = mesh.indices.len()
+    let count = 2 + nv * 8 + ni
+    if !mesh_has_valid_layout(mesh) || count > out.len || nv >= 65536 { return 0u32 }
+    out[0] = nv.to_f32()
+    out[1] = ni.to_f32()
+    for i in 0..nv {
+        let j = 2 + i * 8
+        let p = mesh.positions[i]
+        let n = mesh.normals[i]
+        out[j] = p.x
+        out[j + 1] = p.y
+        out[j + 2] = p.z
+        out[j + 3] = n.x
+        out[j + 4] = n.y
+        out[j + 5] = n.z
+        out[j + 6] = mesh.uvs[i].u
+        out[j + 7] = mesh.uvs[i].v
+    }
+    for i in 0..ni { out[2 + nv * 8 + i] = mesh.indices[i].to_f32() }
+    count.to_u32()
+}
+
+test "facets face out and have finite unit normals" {
+    let m = crystal(0.3, 0.8)
+    assert mesh_has_valid_layout(m)
+    for i in 0..m.positions.len() {
+        assert m.positions[i].dot(m.normals[i]) > 0.0
+        assert std.f32.abs(m.normals[i].length() - 1.0) < 0.0001
+    }
+}
+
+test "short buffers are rejected, without a partial mesh" {
+    let out: [f32; 4] = [1.0; 4]
+    assert bake(0u32, 1.0, 0.2, 1.0, 0.03, 1u32, mut out) == 0u32
+    assert out[0] == 1.0
+}

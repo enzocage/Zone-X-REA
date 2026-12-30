@@ -1,0 +1,59 @@
+/// Replaceable annular engine cartridge. The thrust origin is local z = -0.91.
+namespace bloodshot.orbit_foundry
+
+priv fn band(mut m: bloodshot.Mesh3D, r: f32, from: f32, to: f32, xf: bloodshot.Transform3D, sides: u64) {
+    m.push_mesh(bloodshot.Mesh3D.lathe([profile(r,from),profile(r,to)],sides),xf)
+}
+
+pub fn engine(mut j: Jig, anchor: bloodshot.Transform3D, radius: f32) {
+    let n = j.sides
+    let xf = anchor.pitch(1.57079633).scaled(radius,1.0,radius)
+    let low = j.w.draft
+    // Separated shells with a dark slip joint, intake and nested exhaust.
+    j.keel.push_mesh(bloodshot.Mesh3D.lathe([
+        profile(0.0,-0.86),profile(0.72,-0.86),profile(0.98,-0.47)
+        profile(0.91,0.27),profile(0.69,0.56),profile(0.0,0.56)
+    ],n),xf)
+    j.shell.push_mesh(bloodshot.Mesh3D.lathe_profile([
+        profile(0.86,-0.51),profile(0.99,-0.496),profile(1.04,-0.438)
+        profile(1.04,0.24),profile(0.894,0.43),profile(0.786,0.53)
+        profile(0.755,0.55),profile(0.71,0.548)
+    ],bloodshot.LatheOptions { segments: n.to_u32(), crease_deg: 43.0 }),xf)
+    band(mut j.paint,1.052,-0.28,-0.088,xf,n)
+    band(mut j.steel,0.943,-0.577,-0.518,xf,n)
+    band(mut j.lamps,0.889,-0.639,-0.601,xf,n)
+    j.steel.push_mesh(bloodshot.Mesh3D.lathe([
+        profile(0.61,-0.913),profile(0.786,-0.913),profile(0.834,-0.87)
+        profile(0.856,-0.683),profile(0.797,-0.669)
+    ],n),xf)
+    j.lamps.push_mesh(bloodshot.Mesh3D.lathe([
+        profile(0.0,-0.876),profile(0.491,-0.895),profile(0.62,-0.885)
+    ],n),xf)
+    j.paint.push_mesh(bloodshot.Mesh3D.lathe([
+        profile(0.71,0.51),profile(0.775,0.555),profile(0.747,0.622)
+        profile(0.57,0.622),profile(0.54,0.557)
+    ],n),xf)
+    j.lamps.push_mesh(bloodshot.Mesh3D.lathe([
+        profile(0.51,0.565),profile(0.43,0.568)
+    ],n),xf)
+    if low { return }
+    band(mut j.paint,1.052,-0.051,-0.017,xf,n)
+    j.keel.push_mesh(bloodshot.mesh_lathe_fluted([
+        profile(0.846,-0.852),profile(0.891,-0.711)
+    ],64,16u32,0.038),xf)
+    j.steel.push_mesh(bloodshot.Mesh3D.lathe([
+        profile(0.2,0.554),profile(0.18,0.628),profile(0.0,0.74)
+    ],16),xf)
+    for k in 0..10 {
+        let angle = k.to_f32()*std.f32.TAU/10.0
+        let vane = xf.yaw(angle).compose(at(0.291,0.58,0.0).yaw(0.38))
+        panel(mut j.steel,vec(0.387,0.021,0.078),vane,0.0)
+    }
+    // Cooling louvres and a central service hatch.
+    let top = anchor.compose(at(0.0,radius*1.024,-0.08))
+    panel(mut j.keel,vec(0.126,0.042,0.519),top,0.014)
+    for k in 0..5 {
+        let seat = top.compose(at(0.0,0.026,-0.19+0.086*k.to_f32()))
+        panel(mut j.steel,vec(0.098,0.019,0.035),seat.pitch(-0.31),0.0)
+    }
+}

@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#060f21">
+  <title>ZONE X • Orbit</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ffcb36' d='M4 3h10l4 8 6-8h8L21 16l7 13h-9l-5-8-7 8H0l11-13z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/orbit.css">
+  <link rel="stylesheet" href="css/form.css">
+</head>
+<body>
+  <div class="space" aria-hidden="true">
+    <div id="nebula"></div>
+    <div id="veil"></div>
+    <canvas id="stars"></canvas>
+    <div id="glints"></div>
+    <div id="meteor"></div>
+    <div id="planet">
+      <svg class="paths" viewBox="-500 -500 1000 1000" fill="none" stroke="currentColor">
+        <circle r="410"/><circle r="486" stroke-dasharray="2 12"/>
+        <ellipse rx="882" ry="153"/>
+        <ellipse rx="969" ry="176" opacity=".5"/>
+        <ellipse rx="1380" ry="238" opacity=".34"/>
+        <circle cx="-410" r="6" fill="currentColor"/>
+        <circle cy="-410" r="6" fill="currentColor"/>
+        <path d="M462 0h46m-23-23v46"/>
+      </svg>
+      <svg class="paths front" viewBox="-500 -500 1000 1000" fill="none" stroke="currentColor">
+        <path d="M-882 0a882 153 0 0 0 1764 0M-969 0a969 176 0 0 0 1938 0"/>
+        <circle id="satellite" cx="-596" cy="113" r="15" stroke="none" fill="#ffe2aa"/>
+        <circle cx="640" cy="105" r="7" stroke="none" fill="currentColor"/>
+      </svg>
+      <span id="moon"></span>
+    </div>
+  </div>
+  <div class="paper" aria-hidden="true">
+    <svg id="form-a" viewBox="0 0 920 920">
+      <g id="form-rings"></g>
+      <circle cx="566" cy="454" r="248" fill="#ff492e"/>
+      <path d="M318 454a248 248 0 0 0 496 0Z" fill="url(#pin)"/>
+      <defs>
+        <pattern id="pin" width="7" height="7" patternUnits="userSpaceOnUse">
+          <path d="M0 5H7" stroke="#1b1b25" stroke-width="1.5"/>
+        </pattern>
+      </defs>
+      <circle cx="236" cy="653" r="18" fill="#20222d"/>
+    </svg>
+    <svg id="form-b" viewBox="0 0 780 820">
+      <g id="form-waves"></g>
+      <circle cx="92" cy="621" r="217" fill="#2448f5"/>
+      <g id="form-drift">
+        <circle cx="353" cy="226" r="56" fill="#ffc320"/>
+        <circle cx="371" cy="215" r="56" stroke="#242530" fill="none" stroke-width="1.6"/>
+      </g>
+    </svg>
+    <svg id="form-orbit" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+      <g fill="none" stroke="#191d2b" stroke-width=".89">
+        <path d="M-140 673 1661 75M-30 953 1513 437" opacity=".23"/>
+        <ellipse rx="835" ry="265" transform="rotate(-24 808 392) translate(808 392)" opacity=".34"/>
+        <path d="M1285 684h22m-11-11v22M378 160h18m-9-9v18"/>
+      </g>
+      <circle cx="1160" cy="555" r="5.6" fill="#191d2b"/>
+    </svg>
+    <canvas id="fibre" width="768" height="768"></canvas>
+    <canvas id="shade"></canvas>
+  </div>
+  <canvas id="view" tabindex="0" aria-label="Orbit-Spielfeld. Mit Pfeiltasten bewegen oder ein Feld antippen."></canvas>
+  <canvas id="scanner" aria-hidden="true" hidden></canvas>
+  <main>
+    <header>
+      <button id="brand" type="button" aria-label="Zone X Orbit – Design wählen" title="Design wählen">
+        <span class="form-brand">
+          <svg viewBox="0 0 64 64" aria-hidden="true">
+            <path fill="#2448f5" d="M0 0h32v32H0z"/>
+            <circle fill="#ff4529" cx="48" cy="16" r="16"/>
+            <path fill="#17181e" d="M32 32v32H0z"/>
+            <path fill="#ffc114" d="M32 32h32a32 32 0 0 1-32 32Z"/>
+          </svg>
+          <span>ZONE X<small>FORM</small></span>
+        </span>
+        <svg viewBox="0 0 261 69" fill="currentColor" fill-rule="evenodd" aria-hidden="true">
+          <g transform="skewX(-11) translate(10 5)">
+            <path d="M2 0h45v8L19 28h27v9H0v-8L28 9H2Z"/>
+            <path d="M58 0h31l6 6v25l-6 6H56l-6-6V6ZM64 9l-2 2v15l2 2h17l2-2V11l-2-2Z"/>
+            <path d="M100 0h12l22 21V0h11v37h-11l-23-21v21h-11Z"/>
+            <path d="M150 0h43l-1 9h-30v5h24v8h-24v6h30v9h-42Z"/>
+            <path fill="#ffc638" d="M191-5h17l12.5 14L234-5h15l-22 23 22 24h-17l-13-15-13 15h-17l22-24Z"/>
+            <path fill="#ffe884" d="M191-5h17l5 6h-17ZM188 42l18-6-4 6Z"/>
+          </g>
+          <path fill="#8fb2d4" d="M3 58h70v1H3zm176 0h70v1h-70z"/>
+          <text x="130" y="64" text-anchor="middle" fill="#c0d8f3" font-family="Oxanium,sans-serif" font-size="15" font-weight="700" letter-spacing="9">ORBIT</text>
+        </svg>
+      </button>
+      <section class="metrics" aria-label="Spielstand">
+        <div class="stat cores">
+          <i data-icon="gem" data-size="33"></i>
+          <div><small id="score-label">Kerne</small><strong id="cores">0</strong><span id="total"> / 2</span></div>
+        </div>
+        <div class="stat">
+          <i data-icon="steps" data-size="27"></i>
+          <div><small>Züge</small><strong id="moves">0</strong></div>
+        </div>
+        <div class="stat">
+          <i data-icon="timer" data-size="28"></i>
+          <div><small>Zeit</small><strong id="time">00:00</strong></div>
+        </div>
+      </section>
+      <nav class="window" aria-label="Spielmenü">
+        <button id="hangar" class="key" data-icon="ship" aria-label="Hangar" title="Hangar (G)"></button>
+        <button id="sound" class="key" data-icon="sound" aria-label="Ton ausschalten" title="Ton umschalten (M)"></button>
+        <button id="full" class="key" data-icon="full" data-size="24" aria-label="Vollbild" title="Vollbild (F)"></button>
+        <button id="pause" class="key" data-icon="pause" aria-label="Pause" title="Pause (Esc)"></button>
+      </nav>
+    </header>
+    <section class="mission">
+      <button id="sector" aria-label="Sektoren anzeigen" title="Sektoren anzeigen">
+        <span class="eyebrow"><i class="bars"></i><b id="sector-index">Sektor 01</b><span id="sector-total">/ 10</span></span>
+        <span class="title"><span id="sector-name">Andockbucht</span><i data-icon="down" data-size="19"></i></span>
+      </button>
+      <div id="objective" aria-live="polite">
+        <i data-icon="target" data-size="17"></i><span id="task">Sammle einen Energiekern.</span>
+      </div>
+      <div id="gear" hidden></div>
+    </section>
+    <footer>
+      <nav class="actions" aria-label="Spielaktionen">
+        <button id="undo" class="key" title="Zug zurück (Z)" aria-label="Zug zurück" disabled><i data-icon="undo"></i><span>Zurück</span></button>
+        <button id="restart" class="key" title="Neu starten (R)" aria-label="Neu starten"><i data-icon="reset" data-size="19"></i><span>Neustart</span></button>
+        <button id="hint" class="key gold" title="Hinweis (H)" aria-label="Hinweis"><i data-icon="bulb" data-size="21"></i><span>Hinweis</span></button>
+      </nav>
+      <div class="controls">
+        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Bewegen</span>
+        <span><i data-icon="mouse" data-size="19"></i>Ziel wählen</span>
+        <button id="wait" title="Einen Zug warten (Leertaste)"><kbd>Leertaste</kbd> Warten</button>
+      </div>
+      <nav class="camera" aria-label="Kamerasteuerung">
+        <button id="scan" class="key" data-icon="scan" aria-label="Taktische Draufsicht" aria-pressed="false" title="Taktische Draufsicht (T)"></button>
+        <div class="switcher">
+          <button id="turn-left" data-icon="rotate" data-size="24" aria-label="Kamera nach links" title="Nach links drehen (Q)"></button>
+          <button id="center" data-icon="cube" aria-label="Kamera zentrieren" title="Kamera zentrieren (C)"></button>
+          <button id="turn-right" data-icon="right" data-size="24" aria-label="Kamera nach rechts" title="Nach rechts drehen (E)"></button>
+        </div>
+        <div class="switcher zoom">
+          <button id="zoom-out" data-icon="minus" aria-label="Verkleinern" title="Verkleinern (−)"></button>
+          <button id="zoom-in" data-icon="plus" aria-label="Vergrößern" title="Vergrößern (+)"></button>
+        </div>
+      </nav>
+    </footer>
+    <button class="key" id="touch-wait" data-icon="wait" aria-label="Einen Zug warten" title="Warten"></button>
+    <nav id="directions" aria-label="Spielfigur steuern">
+      <button class="key" data-dir="0" data-icon="arrow" aria-label="Nach oben"></button>
+      <button class="key" data-dir="1" data-icon="arrow" aria-label="Nach rechts"></button>
+      <button class="key" data-dir="2" data-icon="arrow" aria-label="Nach unten"></button>
+      <button class="key" data-dir="3" data-icon="arrow" aria-label="Nach links"></button>
+    </nav>
+    <nav id="replay-bar" aria-label="Wiederholung">
+      <button id="replay-toggle" class="key gold" aria-label="Wiederholung pausieren"></button>
+      <label for="replay-turn">
+        <small class="tag">Wiederholung</small>
+        <span id="replay-position"></span>
+      </label>
+      <input id="replay-turn" type="range" min="0" max="1" step="1" aria-label="Zug anzeigen">
+      <button id="replay-speed" class="key" aria-label="Tempo ändern">1×</button>
+      <button id="replay-end" class="key" data-icon="close" aria-label="Zur Auswertung"></button>
+    </nav>
+    <output id="message" aria-live="polite" hidden></output>
+  </main>
+  <dialog id="dialog"></dialog>
+  <input id="import" type="file" accept=".json,application/json" hidden>
+  <noscript>Zum Spielen JavaScript aktivieren.</noscript>
+  <audio id="score" preload="none" src="assets/orbit/transit.mp3"></audio>
+  <script src="src/bundle/orbit.js"></script>
+</body>
+</html>

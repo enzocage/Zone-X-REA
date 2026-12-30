@@ -85,7 +85,7 @@ class EditorHandler(SimpleHTTPRequestHandler):
             if target == root:
                 target = (root / "index.html").resolve()
             if not target.is_file() or not (
-                target == root / "index.html" or
+                target in (root / "index.html", root / "orbit.html") or
                 any(target.is_relative_to(root / name) for name in ("src", "css", "assets"))
             ):
                 return self.send_error(404)

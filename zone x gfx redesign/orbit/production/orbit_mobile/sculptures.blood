@@ -1,0 +1,123 @@
+/// Four kinetic studies, one rigid assembly per pigment. Local origin is
+/// the bearing, so the browser can drive the pivots without skinning.
+namespace bloodshot.orbit_mobile
+
+pub fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x,y,z) }
+pub fn at(x: f32, y: f32, z: f32) -> bloodshot.Transform3D { bloodshot.Transform3D.at(v(x,y,z)) }
+
+pub struct Clay {
+    pub n: u64
+    pub rings: u64
+    pub sub: u64
+    pub dark: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub red: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub blue: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+    pub gold: bloodshot.Mesh3D = bloodshot.Mesh3D {}
+}
+
+priv fn bearing(mut a: Clay, w: Plan) {
+    let r = 1.53 * w.reach
+    let origin = at(0.0,0.0,0.0)
+    a.dark.push_mesh(bloodshot.mesh_torus(r,0.046,a.n,a.rings),origin.pitch(std.f32.PI*0.5))
+    a.red.push_mesh(bloodshot.Mesh3D.sphere(0.374,a.sub),at(r*0.8,r*0.6,0.0))
+    let gimbal = origin.pitch(1.047).rotated_about(v(0.0,0.0,1.0),0.732)
+    a.blue.push_mesh(bloodshot.mesh_torus(0.846,0.17,a.n,a.rings),gimbal)
+    a.gold.push_mesh(bloodshot.Mesh3D.sphere(0.456,a.sub),origin)
+}
+
+/// Three die-cut paddles, mounted between two opposing hemispheres.
+priv fn fan(mut a: Clay, w: Plan) {
+    let center = at(0.0,0.0,0.0)
+    let up = v(0.0,0.0,1.0)
+    let axis = center.pitch(1.57079633)
+    a.dark.push_mesh(bloodshot.Mesh3D.cylinder(0.104,0.53,a.rings,true),axis)
+    for k in 0..2 {
+        let d = if k == 0 { 1.0f32 } else { -1.0f32 }
+        a.dark.push_mesh(bloodshot.Mesh3D.sphere(0.277,a.sub),at(0.0,0.0,d*0.238))
+    }
+    for k in 0..3 {
+        let pose = center.rotated_about(up,k.to_f32()*std.f32.TAU/3.0)
+        let handle = pose.compose(at(0.0,0.69*w.reach,0.0))
+        let head = pose.compose(at(0.0,1.21*w.reach,0.0).pitch(1.57079633).yaw(0.36))
+        let disk = bloodshot.mesh_torus(0.395,0.16,a.n,a.rings)
+        let size = v(0.23,1.36*w.reach,0.119)
+        if k == 0 {
+            a.red.push_beveled_box(size,0.04,1,handle)
+            a.red.push_mesh(bloodshot.Mesh3D.cylinder(0.598,0.17,a.n,true),head)
+        } else if k == 1 {
+            a.blue.push_beveled_box(size,0.04,1,handle)
+            a.blue.push_mesh(disk,head)
+        } else {
+            a.gold.push_beveled_box(size,0.04,1,handle)
+            a.gold.push_beveled_box(v(0.963,0.178,0.963),0.044,2,head)
+        }
+    }
+}
+
+priv fn wave(mut a: Clay, w: Plan) {
+    let axis = at(0.0,0.0,0.0)
+    a.dark.push_mesh(bloodshot.Mesh3D.cylinder(0.065,3.546,a.rings,true),axis)
+    for k in 0..2 {
+        a.dark.push_mesh(bloodshot.Mesh3D.sphere(0.147,a.sub),at(0.0,1.75-3.5*k.to_f32(),0.0))
+    }
+    for k in 0..15 {
+        let t = k.to_f32()/14.0
+        let span = w.reach * (1.372 + 1.625*std.f32.sin(t*std.f32.PI))
+        let pose = at(0.0,t*2.99-1.495,0.0).yaw(t*4.64+0.235)
+        let size = v(span,0.139,0.27)
+        let fillets = if w.draft { 1u64 } else { 3u64 }
+        if k < 5 { a.blue.push_beveled_box(size,0.047,fillets,pose) }
+        else if k < 10 { a.gold.push_beveled_box(size,0.047,fillets,pose) }
+        else { a.red.push_beveled_box(size,0.047,fillets,pose) }
+    }
+}
+
+// One third of a closed (2,3) torus knot. The analytic surface normal of
+// the carrier torus fixes the frame at both ends, including the UV seam.
+priv fn ribbon(mut m: bloodshot.Mesh3D, section: u64, w: Plan, n: u64, sides: u64) {
+    let radius = 1.113 * w.reach
+    let turn = std.f32.TAU
+    for i in 0..(n+1) {
+        let u = i.to_f32()/n.to_f32()
+        let t = (section.to_f32()+u)*turn/3.0
+        let c = std.f32.cos(t*2.0)
+        let s = std.f32.sin(t*2.0)
+        let p = std.f32.cos(t*3.0)
+        let q = std.f32.sin(t*3.0)
+        let r = radius+0.496*p
+        let center = v(r*c,r*s,0.496*q)
+        let tangent = v(-1.488*q*c-2.0*r*s,-1.488*q*s+2.0*r*c,1.488*p).unit()
+        let normal = v(p*c,p*s,q)
+        let across = tangent.cross(normal).unit()
+        for j in 0..(sides+1) {
+            let frac = j.to_f32()/sides.to_f32()
+            let a = frac*turn
+            let out = normal.mul(std.f32.cos(a)).add(across.mul(std.f32.sin(a)))
+            m.vertex(center.add(out.mul(0.246)),out,u,frac)
+            if i > 0 && j > 0 {
+                let b = i*(sides+1)+j
+                m.triangle(b-sides-2,b-sides-1,b)
+                m.triangle(b-sides-2,b,b-1)
+            }
+        }
+    }
+}
+
+pub fn sculpt(w: Plan, mut g: bloodshot.Geometry3D) -> Object {
+    let a = Clay { n: if w.draft { 28u64 } else { 84u64 }
+        rings: if w.draft { 8u64 } else { 24u64 }, sub: if w.draft { 0u64 } else { 2u64 } }
+    if w.kind == 0 { bearing(mut a,w) }
+    else if w.kind == 1 { fan(mut a,w) }
+    else if w.kind == 2 { wave(mut a,w) }
+    else {
+        ribbon(mut a.red,0,w,a.n,a.rings)
+        ribbon(mut a.blue,1,w,a.n,a.rings)
+        ribbon(mut a.gold,2,w,a.n,a.rings)
+        a.dark.push_mesh(bloodshot.Mesh3D.sphere(0.347,a.sub),at(0.0,0.0,0.0))
+    }
+    Object {
+        plan: w, dark: g.add(a.dark), red: g.add(a.red), blue: g.add(a.blue), gold: g.add(a.gold)
+        card: g.add(bloodshot.Mesh3D.panel())
+        paper: g.add(bloodshot.Mesh3D.slab_segs(v(40.0,0.05,40.0),0.0,0))
+    }
+}

@@ -1,0 +1,85 @@
+/// Material turntable, tile module exporter and source-map bake pass.
+namespace bloodshot.orbit_finish
+
+@derive(Copy)
+pub struct Recipe {
+    kind: i64
+    wear: f32
+    block: f32
+    size: u32
+}
+
+priv fn recipe(mut p: bloodshot.FilmParams) -> Recipe fails { bloodshot.Error } {
+    let kind = p.integer(bloodshot.IntParam {
+        name: "kind", domain: .Look, initial: 0, min: 0, max: 2
+        help: "0 Porcelain, 1 Graphite, 2 Alloy"
+    })?
+    let wear = p.float(bloodshot.FloatParam {
+        name: "wear", domain: .Look, initial: 0.32, min: 0.0, max: 1.0, help: "Surface abrasion"
+    })?
+    let height = p.float(bloodshot.FloatParam {
+        name: "height", domain: .Geo, initial: 0.28, min: 0.09, max: 0.86, help: "Height in metres"
+    })?
+    let resolution = p.integer(bloodshot.IntParam {
+        name: "resolution", domain: .Geo, initial: 256, min: 64, max: 1024, help: "Map dimensions"
+    })?
+    Recipe { kind,wear: wear.to_f32(),block: height.to_f32(),size: resolution.to_u32() }
+}
+
+pub struct Tile {
+    priv swatch: bloodshot.PbrSwatch3D
+    priv tile: bloodshot.MeshId
+    priv dome: bloodshot.Map3D
+}
+
+impl bloodshot.Painter for Tile {
+    fn draw(r: Tile, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("Material",ui.Box { w: ui.Sizing.Fill,h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            let eye = bloodshot.v3(-1.22,1.43,1.84)
+            let camera = bloodshot.Camera3D.photograph(eye,bloodshot.v3(0.0,0.0,0.0),2.5,0.24,0.474,0.0)
+            stage.scene3d.begin(camera,bloodshot.Trace3D {
+                spp: 48u32, denoise_passes: 3u32, bounces: 4u32, sample_key: .Some(721u64)
+                hdri: bloodshot.Environment3D { image:r.dome,linear_filter:true,strength:0.72,rotation:t*1.03 }
+            })
+            let material = r.swatch.apply(bloodshot.Material3D {
+                albedo: bloodshot.v3(1.0,1.0,1.0), roughness: 1.0, metallic: 1.0
+                clearcoat: 0.27, coat_roughness: 1.0
+            },1.0)
+            stage.scene3d.instance(r.tile,bloodshot.Transform3D {},material)
+        }
+    }
+}
+
+priv fn film(r: Recipe) -> bloodshot.Scene<Tile> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let field = samples(r.kind,r.wear,r.size)
+    let swatch = g.bake_pbr16(field.view_of(),r.size,r.size,1.0,1.0)?
+    let dome = observatory(256u32).upload_env_hdr(mut g)?
+    let tile = g.add(bloodshot.Mesh3D.slab_arclen(bloodshot.v3(1.0,r.block,1.0),0.041))
+    let grid = bloodshot.BeatGrid.new(96.0)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Gloss")
+    seq.seek(grid.beat_ns(4))
+    bloodshot.Scene<Tile> {
+        title:"Orbit • Matter",duration_ns:grid.beat_ns(4),geometry:move g
+        rig:Tile { swatch:move swatch, tile, dome }
+        spec:bloodshot.CanvasSpec {fps:bloodshot.Fps(24u32),..bloodshot.CanvasSpec.hd1080p60()}
+        tl:seq.compile_timeline()?,audio:[]
+    }
+}
+
+priv fn bind(mut p: bloodshot.FilmParams) -> Result<Recipe,bloodshot.Error> {
+    try { .Ok(recipe(mut p)?) } catch { e => .Err(e) }
+}
+priv fn build(r: Recipe) -> Result<bloodshot.Scene<Tile>,bloodshot.Error> {
+    try { .Ok(film(r)?) } catch { e => .Err(e) }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let args = std.os.args()
+        if args.len()==1 && args[0]=="--bake" { return masters() }
+        bloodshot.run_parametric_cli(args,bind,build)
+    }
+}

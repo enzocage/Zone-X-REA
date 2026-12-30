@@ -1,0 +1,108 @@
+/// ZONE X • ORBIT. All fields are periodic. Height is measured in metres.
+/// The clear layer has a separate, shallower relief and roughness.
+namespace bloodshot.orbit_finish
+
+priv fn pulse(x: f32, radius: f32) -> f32 {
+    let a = x/radius
+    std.f32.exp(-a*a)
+}
+
+priv fn pixel(kind: i64, wear: f32, u: f32, v: f32, flow: f32, fleck: f32) -> bloodshot.PbrSample3D {
+    let x = std.f32.abs(u-0.5)
+    let y = std.f32.abs(v-0.5)
+    let edge = std.f32.max(x,y)
+    let patina = (flow-0.5)*wear
+    let dither = fleck-0.5
+    let rim = pulse(edge-0.47,0.008)
+    let tau = std.f32.TAU
+    let tone = bloodshot.v3(1.0,1.0,1.0)
+    let relief = 0.0f32
+    let cavity = 0.0f32
+    let rough = 0.53f32
+    let metal = 0.06f32
+    if kind == 0 {
+        // Absorbent slip, glazed lip and fired speckles on a ceramic tile.
+        let pit = ui.clamp01((0.309-fleck)*11.0)*wear
+        let border = pulse(edge-0.454,0.0038)
+        relief = -0.00072*rim - 0.00041*border - pit*0.00032 + 0.00046*patina + 0.000086*dither
+        cavity = 0.113*rim + 0.056*border + 0.182*pit
+        tone = bloodshot.v3(0.956,0.937,0.876).mul(1.0+0.139*patina-0.12*pit-0.071*border+0.044*dither)
+        rough = 0.28 + 0.16*wear + 0.193*rim + patina*0.43 + pit*0.13
+        metal = 0.037+0.071*rim
+    } else if kind == 1 {
+        // Cross-woven graphite. Each strand dives under its neighbour.
+        let a = std.f32.cos(tau*16.0*(u+v))
+        let b = std.f32.cos(tau*16.0*(u-v))
+        let weave = a*b
+        let threads = std.f32.sin(tau*128.0*(u+v))*b + std.f32.sin(tau*128.0*(u-v))*a
+        let joint = pulse(edge-0.469,0.0058)
+        relief = weave*0.00023 + threads*0.000026 - joint*0.00155 + patina*0.00032
+        cavity = 0.22*joint+0.11*(1.0-weave)
+        tone = bloodshot.v3(0.156,0.199,0.276).mul(0.899+0.123*weave+0.085*threads+0.4*patina)
+        rough = 0.47+0.104*weave+0.064*threads+0.125*wear+0.215*patina
+        metal = 0.39+0.071*weave+0.105*dither
+    } else {
+        // Rolled aluminium and four recessed circular fasteners per panel.
+        let r = std.f32.hypot(x-0.417,y-0.417)
+        let hole = pulse(r-0.023,0.0034)
+        let slot = pulse(x-0.417,0.002)*pulse(y-0.417,0.013)
+        let brush = std.f32.sin(tau*211.0*u + 3.4*flow)
+        let scuff = pulse(std.f32.sin(tau*(v*6.0+u+flow*0.115)),0.072)*wear
+        let line = pulse(edge-0.473,0.0052)
+        relief = -hole*0.0021-slot*0.0024+0.000071*brush+0.000085*dither-0.00198*line-scuff*0.00013
+        cavity = 0.51*hole+0.625*slot+0.318*line
+        tone = bloodshot.v3(0.701,0.789,0.916).mul(0.913+0.042*brush+0.114*dither+0.32*patina-0.17*line)
+        rough = 0.172+0.066*brush+0.446*wear+0.213*scuff+0.171*dither
+        metal = 0.909+0.056*brush-0.306*hole-0.441*slot-0.29*scuff
+    }
+    bloodshot.PbrSample3D {
+        color: tone.clamp(bloodshot.v3(0.0,0.0,0.0),bloodshot.v3(1.0,1.0,1.0))
+        height_m: relief, roughness: std.f32.clamp(rough,0.1,0.92)
+        metallic: ui.clamp01(metal), ao: ui.clamp01(1.0-cavity)
+        coat_height_m: relief*0.42+0.00014*patina
+        coat_roughness: ui.clamp01(0.094+0.311*rough+0.053*dither)
+    }
+}
+
+pub fn samples(kind: i64, wear: f32, n: u32) -> Vec<bloodshot.PbrSample3D> {
+    let cloud = bloodshot.fbm_tile(n,n,5u32,5u32,237u32)
+    let grain = bloodshot.fbm_tile(n,n,271u32,3u32,201u32)
+    let out = Vec.with_capacity<bloodshot.PbrSample3D>(n.to_u64()*n.to_u64())
+    for y in 0u32..n {
+        let v = (y.to_f32()+0.5)/n.to_f32()
+        for x in 0u32..n {
+            let u = (x.to_f32()+0.5)/n.to_f32()
+            out.push(pixel(kind,wear,u,v,cloud.get(x,y),grain.get(x,y)))
+        }
+    }
+    out
+}
+
+/// Longitude/latitude panorama. An orbiting ribbon light, a long cool fill
+/// and a small sun above the horizon give the metal a distinct moving edge.
+pub fn observatory(width: u32) -> bloodshot.Color2D {
+    let height = width/2u32
+    let hdr = bloodshot.Color2D.zeros(width,height)
+    let sun = bloodshot.v3(0.65,0.82,0.31).unit()
+    let rim = bloodshot.v3(-0.49,0.432,-0.72).unit()
+    for y in 0u32..height {
+        let phi = (y.to_f32()+0.5)/height.to_f32()*std.f32.PI
+        let h = std.f32.cos(phi)
+        let r = std.f32.sin(phi)
+        for x in 0u32..width {
+            let theta = ((x.to_f32()+0.5)/width.to_f32()-0.5)*std.f32.TAU
+            let d = bloodshot.v3(-std.f32.sin(theta)*r,h,std.f32.cos(theta)*r)
+            let horizon = pulse(h+0.104+0.046*d.x,0.041)
+            let key = pulse(1.0-d.dot(sun),0.012)
+            let back = pulse(1.0-d.dot(rim),0.034)
+            let strip = pulse(h+0.41*d.x-0.43,0.064)*ui.clamp01((d.z+0.3)*3.1)
+            let base = bloodshot.v3(0.036,0.039,0.11).lerp(bloodshot.v3(0.198,0.318,0.611),ui.clamp01(h*0.59+0.5))
+            let light = base.add(bloodshot.v3(0.697,1.1,1.42).mul(horizon))
+                .add(bloodshot.v3(32.0,22.0,13.2).mul(key))
+                .add(bloodshot.v3(2.4,6.6,13.6).mul(back))
+                .add(bloodshot.v3(8.7,9.3,11.0).mul(strip))
+            hdr.set(x,y,bloodshot.Rgba2D { r: light.x,g: light.y,b: light.z })
+        }
+    }
+    hdr
+}

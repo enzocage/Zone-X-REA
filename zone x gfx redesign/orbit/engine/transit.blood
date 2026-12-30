@@ -1,0 +1,88 @@
+/// Turn-based orbital transport. The editor supplies 2D inventory and laser rules.
+/// This layer resolves deck heights, elevators, powered spans and patrols.
+namespace bloodshot.orbit
+
+priv const LIFT: i32 = 1
+priv const SWITCH: i32 = 2
+priv const BRIDGE: i32 = 3
+priv const INVERSE_BRIDGE: i32 = 4
+priv const HIGH: i32 = 3
+
+/// Return a new deck + 8 * switch state, or an actionable reason for rejection.
+/// Each patrol moves simultaneously with the pilot.
+/// A head-on swap is unsafe even when their final positions would be distinct.
+@export("orbit_transit")
+pub fn transit(deck: i32, floor: i32, mechanism: i32, power: i32, traffic: i32) -> i32 {
+    if traffic != 0 { return -1 }
+    if (mechanism == BRIDGE && power == 0) || (mechanism == INVERSE_BRIDGE && power != 0) {
+        return -2
+    }
+    if mechanism == LIFT {
+        if deck != 0 && deck != HIGH { return -3 }
+        return HIGH - deck + 8 * power
+    }
+    if floor - deck > 1 || deck - floor > 1 { return -3 }
+    let next = if mechanism == SWITCH { 1 - power } else { power }
+    floor + 8 * next
+}
+
+/// Detect conflicts in the upcoming tick. The route table has four phases per
+/// drone. Pairs of identical positions allow slow patrols to dwell at a stop.
+@export("orbit_traffic")
+pub fn traffic(routes: [i32], phase: u32, from: i32, to: i32) -> i32 {
+    let now = (phase % 4u32).to_u64()
+    let next = (now + 1) % 4
+    for i in 0..(routes.len / 4) {
+        let start = routes[4 * i + now]
+        let end = routes[4 * i + next]
+        if to == end || (to == start && from == end) { return 1 }
+    }
+    0
+}
+
+test "a lift is the only way up a full deck" {
+    assert transit(0, HIGH, 0, 0, 0) == -3
+    assert transit(0, 0, LIFT, 1, 0) == HIGH + 8
+    assert transit(HIGH, 0, LIFT, 0, 0) == 0
+    assert transit(1, 2, 0, 0, 0) == 2
+}
+
+test "a switch changes both bridge circuits" {
+    assert transit(1, 1, SWITCH, 0, 0) == 9
+    assert transit(1, 1, BRIDGE, 1, 0) == 9
+    assert transit(1, 1, INVERSE_BRIDGE, 1, 0) == -2
+    assert transit(1, 1, SWITCH, 1, 0) == 1
+    assert transit(1, 1, BRIDGE, 0, 0) == -2
+    assert transit(1, 1, INVERSE_BRIDGE, 0, 0) == 1
+}
+
+test "patrol arrival, swaps, wraparound and following" {
+    let path: [i32; 4] = [2, 3, 4, 3]
+    assert traffic(path, 0u32, 4, 3) == 1
+    assert traffic(path, 0u32, 3, 2) == 1
+    assert traffic(path, 3u32, 1, 2) == 1
+    assert traffic(path, 0u32, 1, 2) == 0
+}
+
+/// Ink studies have up to sixteen reversible pressure dots. Each bit in
+/// 'press' changes together, including the remote half of a linked pair.
+/// Keep both the visible mask and the objective count in a single turn result.
+@export("orbit_press")
+pub fn press(active: u32, touch: u32, all: u32) -> u32 {
+    let next = (active ^ touch) & all & 65535u32
+    let left = all & 65535u32 & (65535u32 ^ next)
+    let packed = next
+    while left != 0u32 {
+        left = left & (left - 1u32)
+        packed = packed + 65536u32
+    }
+    packed
+}
+
+test "pressing one ink dot twice restores the initial field" {
+    let once = press(0u32, 4u32, 7u32)
+    assert once == 131076u32
+    assert press(once, 4u32, 7u32) == 196608u32
+    assert press(once, 3u32, 7u32) == 7u32
+    assert press(7u32, 3u32, 7u32) == once
+}

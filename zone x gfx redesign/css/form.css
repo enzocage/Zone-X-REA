@@ -1,0 +1,211 @@
+/* FORM · a paper field and four printing inks */
+.paper, .form-brand, .form #brand > svg, .form .space { display: none }
+.form {
+  color-scheme: light;
+  --ink: #18191e;
+  --signal: #f94225;
+  --cobalt: #2146e8;
+  --border: #20202c45;
+  --ice: #55545c;
+  --gold: var(--cobalt);
+  --glass: #f8f6edef;
+  --paper: #f4f2e9;
+  color: var(--ink);
+  background: var(--paper);
+}
+.form :is(button,input,select,a):focus-visible {
+  outline: 2px solid var(--cobalt); outline-offset: 3px;
+}
+.form .paper {
+  display:block;
+  contain:strict;
+  position:fixed;
+  inset:0;
+  overflow:hidden;
+  pointer-events:none;
+  background:radial-gradient(ellipse at 42% 60%,#e0e0da,#f6f4ec 57%,#f2f0e8);
+}
+.paper > * { position:absolute; pointer-events:none }
+#form-a, #form-b { overflow:visible; will-change:transform }
+#form-a { width:min(44vw,73vh); left:73%; top:6% }
+#form-b { width:min(45vw,72vh); right:68%; bottom:-14% }
+#form-drift { transform-origin:115px 720px }
+#form-orbit, #fibre, #shade { inset:0; width:100%; height:100% }
+#fibre { opacity:.046; mix-blend-mode:multiply }
+#shade { opacity:.26; filter:blur(clamp(8px,2.1vmin,30px)); mix-blend-mode:multiply }
+.form #brand { filter:none; width:auto }
+.form .form-brand { display:flex; text-align:left; align-items:center; gap:.39em; font-size:clamp(21px,2vw,34px); font-weight:700; line-height:.97; letter-spacing:-.059em }
+.form .form-brand svg { width:1.75em !important }
+.form-brand small { display:block; font-size:.47em; margin:.48em 0 0 .11em; font-weight:700; letter-spacing:.39em }
+.form .metrics,.form .switcher,.form .key,.form #message {
+  color:var(--ink);
+  border-radius:0;
+  box-shadow:none;
+  backdrop-filter:none;
+}
+.form .metrics { background:transparent; border-width:0; padding:0; min-height:var(--key) }
+.form .stat { font-family:Space,sans-serif; font-weight:700; letter-spacing:-.055em }
+.form .stat small {color:var(--ice); font-size:.415em; margin-bottom:.48em}
+.form .stat i { color:var(--ink) }
+.form .cores i { filter:none }
+.form .cores i svg { display:none }
+.form .cores i { width:1em; height:1em; background:var(--signal); border-radius:50% }
+.form .cores #total, .form #sector-total { color:#707079 }
+.form .mission { text-shadow:none }
+.form .title {
+  font:700 clamp(38px,4vw,85px)/1 Space, sans-serif;
+  letter-spacing:-.066em;
+  margin:.25em 0;
+}
+.form .bars { background: var(--signal); width:.77em;height:.77em; transform:none; margin:0 }
+.form .eyebrow {color:var(--ink);font-weight:700;letter-spacing:.14em}
+.form #objective { color:var(--ink); letter-spacing:-.018em }
+.form #objective i {color:var(--signal)}
+.form .key,.form .switcher,.form #message { background:#f9f8f1ed; border:1px solid #222328; border-radius:6px }
+.form .switcher {border-color:var(--ink)}
+.form .key.gold, .form #pause, .form #message,.form #scan[aria-pressed=true] {
+  background:var(--ink); color:#fff; border-color:var(--ink);
+}
+.form .key:not(:disabled):hover, .form .switcher button:hover {
+  background:var(--cobalt); color:#fff; border-color:var(--cobalt);box-shadow:none
+}
+.form .key:disabled {opacity:.65}
+.form .key.gold {background:#ffc31b;color:var(--ink);border-color:#171720}
+.form #hint.active {outline:2px solid var(--ink)}
+.form .window>.key,.form #scan {border-radius:50%}
+.form .controls {font-size:13px}
+.form .stat:nth-child(2) i {width:.905em;height:.905em;background:var(--cobalt)}
+.form .stat:nth-child(2) svg{display:none}
+.form .stat:nth-child(3) i::after{content:"";display:block;width:1.04em;height:.89em;background:var(--ink);clip-path:polygon(50% 0,100% 100%,0 100%)}
+.form .stat:nth-child(3) svg{display:none}
+.form.study #objective i {background:#ffc31b;border:1px solid #aa670c;border-radius:100%;width:.86em;height:.86em}
+.form.study #objective[data-mode="exit"] i{background:var(--signal);border-color:var(--ink)}
+.form.study #objective svg {display:none}
+.form .controls { color:var(--ice) }
+.form kbd { color:var(--ink); background:#fffc; border:1px solid #14141b66; border-radius:3px; box-shadow:none; font-family:Space,sans-serif }
+.form #gear>span { background:var(--ink); color:#fff;box-shadow:none }
+.form.compact .mission {background:#f8f6ecda; padding:8px 11px;}
+@media (max-width:720px) {
+  .form .form-brand {font-size:19px}
+  .form .metrics {border-block:1px solid #22232846; min-height:55px}
+  .form .title {font-size:33px}
+  .form .mission {top:135px}
+  #form-a {width:86vw; left:53%; top:13.5%}
+  #form-b {width:85vw; right:47%; bottom:0%}
+}
+/* The level chooser separates rules from appearance. */
+.tabs { gap:8px; margin:20px auto 15px }
+.tabs button {
+  flex:1;
+  padding:11px 6px;
+  font-size:15px;
+  background:#e2edff0d;
+  border:1px solid var(--border);
+  border-radius:11px;
+}
+.tabs button[aria-pressed=true] {background:var(--gold);color:#182337;font-weight:700}
+.look-options { display:grid; gap:9px }
+.look-options .level {padding:8px;gap:14px}
+.look-options .level svg {margin-left:auto;margin-right:8px}
+.look-options .level[aria-pressed=false] svg { visibility:hidden }
+.level[data-look][aria-pressed=true] {border-color:var(--gold)}
+.swatch {width:27%;height:72px; border-radius:6px; background:#0d1222 center / cover}
+[data-look=form] .swatch {
+  background:radial-gradient(circle at 30% 67%,#ff4a30 18%,transparent 19%),
+    radial-gradient(circle at 79% 19%,#ffc712 21%,transparent 22%),
+    linear-gradient(140deg,#f6f1e9 59%,#2545e8 60%);
+}
+[data-look=graphic] .swatch {
+  background:radial-gradient(circle at 39% 72%,#151b3d 15%,transparent 16%),
+    url("../assets/orbit/sun.webp") 71% 28% / 78% no-repeat,url("../assets/orbit/print.webp") center / cover;
+}
+[data-look=orbital] .swatch {
+  background:url("../assets/orbit/giant.webp") 65% 23% / 139% no-repeat,url("../assets/orbit/nebula.webp") center / cover;
+}
+@media (max-width:385px) {
+  .look-options .level {gap:8px}
+  .swatch {width:21%;height:60px}
+}
+.form dialog:not(.hangar) {
+  color:var(--ink);
+  background:var(--paper);
+  border:1px solid var(--ink);
+  border-radius:9px;
+  box-shadow:0 12px 64px #1f22332e;
+  scrollbar-color:#888683 transparent;
+}
+.form dialog:not(.hangar)::backdrop {background:#59586154; backdrop-filter:blur(8px)}
+.form dialog :is(p,.manual,.bindings,.link,.badge,.close,.tag,#sound-menu) {color:#454549}
+.form dialog :is(strong,b) {color:var(--ink)}
+.form dialog :is(.bindings,.results,select) {background:#fbfaf4;color:var(--ink);border-radius:5px}
+.form dialog :is(h2,.badge,.results b,output) {font-family:Space,sans-serif;letter-spacing:-.043em}
+.form dialog .link:hover, .form dialog .close:hover {color:var(--cobalt)}
+.form :is(.level,.tabs button) {background:#f9f8f2; border-color:#19192336; color:var(--ink);border-radius:6px}
+.form .tabs button[aria-pressed=true] {background:var(--ink); color:#fff}
+.form .tabs button:hover, .form .level:hover {border-color:var(--ink)}
+.form .level.current,.form .level[data-look][aria-pressed=true] {background:#e2e8ff; border-color:var(--cobalt)}
+.form .stars [fill="#ffcd42"] {fill:var(--signal)}
+.form .stars [fill="#31435b"] {fill:#cfcec6}
+.form .award svg {filter:none}
+.form #directions button {color:var(--ink)}
+.form #replay-bar {color:var(--ink);background:var(--paper);border:1px solid var(--ink);box-shadow:none;border-radius:8px}
+.form #replay-toggle {border:1px solid var(--ink)}
+#form-orbit {mask-image:linear-gradient(transparent 8%,black 21%,black 83%,transparent 93%)}
+@media (min-width:721px) and (max-width:860px) {
+  .form .stat {min-width:77px; padding:0 11px;font-size:19px}
+  .form .form-brand {font-size:19px}
+  .form .window {gap:5px}
+}
+@media (max-width:720px) and (orientation:portrait) {
+  #form-orbit {mask-image:linear-gradient(transparent 26%,black 49%,black 73%,transparent 92%)}
+  #form-a {left:68%;width:73vw;top:10%}
+  #form-b {right:47%;width:85vw;bottom:-6%}
+  #form-drift { transform-origin:342px 217px }
+  .form .stat { font-size:19px }
+  .form .stat small {font-size:10px}
+  .form #directions button {border-radius:50%}
+  .form #scan{background:var(--paper)}
+  .form .stat i { width:.68em;height:.68em }
+  .form .stat:nth-child(3) i::after {width:.8em;height:.695em}
+  .form #touch-wait {border-radius:50%}
+}
+@media (max-height:675px) and (orientation:portrait) {
+  .form .title {font-size:25px}
+  .form .mission {top:113px}
+  .form .stat {font-size:16px}
+}
+@media (max-width:364px) and (orientation:portrait) {
+  .form .form-brand {font-size:17px}
+}
+@media (orientation:landscape) and (max-height:570px) {
+  .form .mission {top:50px}
+  .form .title {font-size:22px}
+  .form .form-brand {font-size:16px}
+  .form .stat {font-size:16px;min-width:0;padding:0 10px}
+  .form .stat i { display:none }
+  .form .metrics {top:0;width:auto;border:0;min-height:36px}
+  .form .compact .mission {top:0}
+  #form-a {left:81%;width:42vw;top:7%}
+  #form-b {width:46vw;right:71%;bottom:-17%}
+}
+.form.kinetic #form-drift, .form.in-bay #form-drift, .form.in-bay #shade { display:none }
+.form.in-bay :is(#form-a,#form-b,#form-orbit) {opacity:.33}
+.form.in-bay #form-orbit {opacity:.12}
+.form .hangar {
+  background:linear-gradient(90deg, #f8f6ecb3,transparent 37%);
+  color:var(--ink);
+}
+.form .hangar :is(.eyebrow,.bay-header svg,.ship-copy h2,#finish-name,#bay-type,#showcase span) {color:var(--ink)}
+.form .bay-header button:hover svg,.form .hangar button:hover svg {color:white}
+.form .hulls {background:var(--glass);border-color:var(--ink)}
+.form .hulls button {color:var(--ink)}
+.form .hulls button[aria-pressed=true],.form .hulls button:hover {color:#fff;background:var(--ink)}
+.form .ship-copy p {max-width:29ch}
+.form .finishes button[data-action]{background:var(--ink);color:#fff}
+.form .finishes button[data-action]:hover {background:var(--cobalt)}
+.form .finishes [data-coat] {color:white}
+.form [data-coat]:focus-visible,.form [data-coat]:hover {outline-color:var(--ink)}
+@media (max-width:610px), (max-aspect-ratio:1/1) {
+  .form.in-bay :is(#form-a,#form-b,#form-orbit) {opacity:.17}
+  .form .hangar {background:transparent}
+}

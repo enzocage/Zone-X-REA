@@ -1,0 +1,264 @@
+/// Offline background plates in sRGB. Generated with Blood's seeded noise fields
+/// and Bloodshot's scene vectors. Both layers move independently of the models.
+namespace bloodshot
+
+priv const FIELD: noise.Noise = noise.Noise { seed: 35127u32 }
+
+@inline
+priv fn band(x: f32, radius: f32) -> f32 {
+    let v = x / radius
+    std.f32.exp(-v * v)
+}
+
+priv fn fbm(x: f32, y: f32, octaves: u64) -> f32 {
+    let u = x
+    let v = y
+    let amp = 0.6f32
+    let f = 0.0f32
+    for _ in 0..octaves {
+        f += amp * FIELD.simplex2(u, v).value
+        let a = u * 1.77 + v * 1.05
+        v = v * 1.77 - u * 1.05
+        u = a
+        amp *= 0.55
+    }
+    f
+}
+
+priv fn nebula(x: f32, y: f32) -> V3 {
+    let u = x * 2.8 + y * 1.2
+    let v = y * 4.1 + x * 2.0
+    let a = fbm(u + 7.7, v, 6)
+    let b = fbm(u + 9.3, v + 3.2, 6)
+    let dust = fbm(u * 1.7 + a * 2.1, v * 1.7 + b * 1.8, 8)
+    let streak = y + x * 0.5 + b * 0.15 - 0.67
+    let far = band(streak, 0.36)
+    let arc = band(streak + a * 0.056 + dust * 0.12, 0.115)
+    let cloud = clamp01(0.52 + dust * 1.2 - b * 0.3)
+    let fog = (0.25 + 0.8 * cloud) * (0.15 + 0.65 * far + 0.82 * arc)
+    let center = band(x - 0.72, 0.68) * band(y - 0.57, 0.42)
+    let blue = v3(13.0, 42.0, 77.0)
+    let purple = v3(49.0, 22.0, 67.0)
+    let light = blue.lerp(purple, clamp01(a * 2.0 + x * 0.6))
+    let base = v3(3.0, 8.0, 20.0).add(v3(2.0, 16.0, 33.0).mul(center))
+    let glitter = std.f32.max(0.0, FIELD.signed((x * 2400.0).to_i32(), (y * 2400.0).to_i32(), 3, 5))
+    let sparks = std.f32.pow(glitter, 250.0) * (23.0 + 100.0 * arc)
+    base.add(light.mul(fog)).add(v3(0.75, 0.85, 1.0).mul(sparks))
+}
+
+priv fn ring(r: f32) -> f32 {
+    if r < 1.15 || r > 2.28 { return 0.0 }
+    let bands = 0.56 * band(r - 1.56, 0.11) + 0.37 * band(r - 1.86, 0.09)
+        + 0.15 * band(r - 1.33, 0.13) + 0.25 * band(r - 2.05, 0.015)
+    let a = bands * (1.0 - 0.85 * band(r - 1.72, 0.024)) + 0.29 * band(r - 1.44, 0.006)
+    let grit = FIELD.simplex2(r * 47.0, 8.0).value * 0.28 + FIELD.simplex2(r * 196.0, 3.0).value * 0.24
+    clamp01(a * (1.0 + grit))
+}
+
+priv fn gas(p: V3) -> V3 {
+    let u = p.x + 0.45 * p.z
+    let v = p.y * 0.98 - 0.20 * p.z
+    let curl = fbm(u * 2.1, v * 7.0, 6)
+    let turbulence = fbm(4.0 * u + curl * 1.6, 12.0 * v + curl * 0.5, 6)
+    let banding = fbm(u * 0.8, 19.0 * v + turbulence * 0.4 + curl, 6)
+    let f = clamp01(0.38 + 0.55 * banding + turbulence * 0.42 + curl * 0.17)
+    let gas = v3(19.0, 60.0, 136.0).lerp(v3(124.0, 198.0, 244.0), f)
+    let light = std.f32.max(0.0, p.dot(v3(-0.49, -0.75, -0.44)) + 0.08)
+    let shadow = if p.y > 0.0 { 0.8 * ring(std.f32.hypot(p.x - 0.66 * p.y, p.z - 0.57 * p.y)) } else { 0.0 }
+    let rim = std.f32.exp(-6.0 * p.z)
+    let base = v3(4.0, 10.0, 24.0).add(gas.mul(0.07 + 0.11 * rim))
+    let sunlight = gas.mul(std.f32.sqrt(light) * (1.0 - shadow))
+    base.add(sunlight).add(v3(68.0, 158.0, 238.0).mul(rim * (0.13 + light * 1.6)))
+}
+
+priv fn planet(x: f32, y: f32) -> (V3, f32) {
+    let u = x * 0.934 - y * 0.357
+    let v = y * 0.934 + x * 0.357
+    let radius = std.f32.hypot(u, v)
+    let gap = radius - 1.0
+    let ring_alpha = ring(std.f32.hypot(u, v * 5.2))
+    let front = v > 0.0 || gap >= 0.0
+    let sun = clamp01(0.50 - 0.39 * u - 0.53 * v)
+    let glow = (0.06 + sun * sun) * (0.74 * std.f32.exp(-29.0 * std.f32.abs(gap))
+        + 0.27 * std.f32.exp(-8.0 * std.f32.abs(gap)))
+    let opacity = clamp01(glow)
+    let color = v3(54.0, 161.0, 255.0).mul(glow)
+    if gap < 0.0 {
+        let n = v3(u, v, std.f32.sqrt(1.0 - radius * radius))
+        color = gas(n)
+        opacity = 1.0
+    }
+    if front && ring_alpha > 0.0 {
+        let shade = clamp01((u + 0.1) * 3.0)
+        let tint = v3(157.0, 194.0, 231.0).lerp(v3(32.0, 59.0, 102.0), shade)
+        color = color.lerp(tint, ring_alpha)
+        opacity = opacity + (1.0 - opacity) * ring_alpha
+    }
+    if opacity < 0.004 { return (v3(0.0, 0.0, 0.0), 0.0) }
+    (color.mul(1.0 / opacity), opacity)
+}
+
+/// A shell of fractured ice or volcanic rock. Sample the sphere in three
+/// dimensions to keep both poles and the terminator free of texture seams.
+priv fn moon(x: f32, y: f32, ice: bool) -> (V3, f32) {
+    let r = std.f32.hypot(x, y)
+    let rim = std.f32.exp(-18.0 * std.f32.abs(r - 1.0))
+    let hue = if ice { v3(49.0, 217.0, 255.0) } else { v3(255.0, 99.0, 31.0) }
+    let incidence = clamp01(0.42 - 0.53*x - 0.54*y)
+    if r >= 1.0 {
+        let halo = clamp01(incidence*(0.6*rim + 0.15*band(r-1.0, 0.19)))
+        return (hue, halo)
+    }
+    let p = v3(x, y, std.f32.sqrt(1.0-r*r))
+    let shift = if ice { 14.15f32 } else { 6.26f32 }
+    let f = 2.7f32
+    let amp = 0.53f32
+    let h = 0.0f32
+    let terrain = v3(0.0,0.0,0.0)
+    for _ in 0..8 {
+        let n = FIELD.simplex3(p.x*f+shift,p.y*f,p.z*f)
+        h += n.value * amp
+        terrain = terrain.add(v3(n.gradient.x,n.gradient.y,n.gradient.z).mul(0.073*amp*f))
+        f *= 2.1
+        amp *= 0.49
+    }
+    let c = FIELD.worley3(4.0*x + h*0.5, 4.0*y - h*0.8, p.z*4.0+shift+h*0.3)
+    let fault = c.f2_minus_f1.value
+    let crack = band(fault, 0.014)
+    let light = v3(-0.74, -0.62, -0.26)
+    let sun = clamp01(p.dot(light)*2.1 + 0.31)
+    let n = p.add(terrain.mul(0.071)).unit()
+    let relief = std.f32.max(0.0, n.dot(light)) * sun
+    let rock = if ice { v3(122.0,183.0,223.0) } else { v3(179.0,100.0,78.0) }
+    let dust = v3(6.0,11.0,24.0).add(rock.mul((0.63+0.38*h)*(0.12+1.79*relief)))
+    let fire = if ice { 0.064f32 + 0.16f32*crack } else {
+        0.022f32 + clamp01(0.18 + h*1.9) * (crack * 0.97 + 0.64*band(fault,0.073)
+            + 0.33 * band(h-0.44,0.177))
+    }
+    let glow = hue.mul(fire + rim*(0.095 + sun*0.61))
+    (dust.add(glow),1.0)
+}
+
+/// Lensed accretion disk. The far side curves around the shadow above and
+/// below it. A narrow photon ring separates the opaque core from hot dust.
+priv fn rift(x: f32, y: f32) -> (V3, f32) {
+    let u = x*0.965 + y*0.262
+    let v = -x*0.262 + y*0.965
+    let radius = std.f32.hypot(u,v)
+    let core = 0.586f32
+    let slope = band(u,0.75)
+    let stretch = v + 0.066 * slope
+    let disk = std.f32.hypot(u,stretch*5.2)
+    let bend = std.f32.hypot(u, v*(if v > 0.0 { 1.51f32 } else { 1.07f32 }))
+    let path = std.f32.min(disk, bend + 0.18*band(u,1.3))
+    let noise = fbm(path*9.5+0.14*u,u*1.35-v*3.0,5)
+    let grit = FIELD.simplex2(disk*57.0+noise, u*6.0).value
+    let lane = (0.28 + 0.43*band(disk-1.18,0.61) + 0.18*grit + noise*0.67)
+        * band(stretch, 0.22) * (1.0 - band(u,0.48))
+    let near = 0.25*band(stretch,0.11) + 0.62*band(stretch,0.023)
+    let stripe = 0.44 + 0.56*std.f32.sin(disk*72.0 + noise*26.0)
+    let trail = lane * (0.34 + 0.53*stripe) + near
+    let halo = 0.076*band(radius-core,0.47) + 0.48*band(radius-core,0.046)
+    let jets = band(bend-0.705 + noise*0.062,0.108)*(0.35+noise*0.61)
+    let edge = 0.91 * band(radius-core,0.012) + band(bend-0.701+noise*0.019,0.014)*0.43
+    let blue = clamp01(0.2-u*0.45)
+    let fire = v3(255.0,89.0,24.0).lerp(v3(149.0,119.0,255.0),blue)
+    let light = v3(255.0,213.0,131.0).lerp(v3(137.0,217.0,255.0),blue)
+    let spun = std.f32.max(0.0,trail) * clamp01((2.26-std.f32.abs(u))*2.0)
+    let flux = (halo + jets + spun) * (1.0 - band(radius-0.32,0.14))
+    let color = fire.mul(flux).add(light.mul(edge + flux*flux*0.58))
+    if radius < core {
+        let center = v3(3.0,3.0,12.0).add(fire.mul(band(radius-core,0.062)*0.23))
+        return (center.add(light.mul(edge*0.7)),1.0)
+    }
+    let alpha = clamp01((flux + edge)*1.32)
+    if alpha < 0.004 { return (v3(0.0,0.0,0.0),0.0) }
+    (color.mul(1.0 / alpha),alpha)
+}
+
+priv fn channel(c: f32) -> u8 { std.f32.clamp(c + 0.5, 0.0, 255.0).to_u8() }
+
+priv fn paint(width: u64, height: u64, scene: u32) -> Vec<u8> {
+    let pixels = Vec.with_capacity<u8>(width * height * 4)
+    for j in 0..height {
+        let v = (j.to_f32() + 0.5) / height.to_f32()
+        for i in 0..width {
+            let u = (i.to_f32() + 0.5) / width.to_f32()
+            let x = (u - 0.5f32)*4.8f32
+            let y = (v - 0.5f32)*3.0f32
+            let pixel = match scene {
+                1u32 => planet(x,y)
+                2u32 => moon(x,y,true)
+                3u32 => moon(x,y,false)
+                4u32 => rift(x,y)
+                5u32 => (print_field(u,v),1.0f32)
+                6u32 => eclipse(u,v)
+                _ => (nebula(u * 1.6, v), 1.0f32)
+            }
+            let grain = FIELD.signed(i.to_i32(), j.to_i32(), 0, 0) * 1.6
+            pixels.push(channel(pixel.0.x + grain))
+            pixels.push(channel(pixel.0.y + grain))
+            pixels.push(channel(pixel.0.z + grain))
+            pixels.push(channel(255.0 * pixel.1))
+        }
+    }
+    pixels
+}
+
+pub fn main() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write("print.rgba", paint(1920,1200,5u32))?
+    std.sys.Fs.write("sun.rgba", paint(1536,1536,6u32))?
+    std.sys.Fs.write("giant.rgba", paint(1920, 1200, 1u32))?
+    std.sys.Fs.write("nebula.rgba", paint(2560, 1600, 0u32))?
+    std.sys.Fs.write("ice.rgba", paint(1280, 800, 2u32))?
+    std.sys.Fs.write("lava.rgba", paint(1280, 800, 3u32))?
+    std.sys.Fs.write("rift.rgba", paint(1600, 1000, 4u32))?
+}
+
+/// Ink on coarse stock. A quiet colour field with contour lines cut from a
+/// single scalar surface. Layered separately from both flight paths and sun.
+priv fn print_field(u: f32, v: f32) -> V3 {
+    let curve = v + 0.51*u + 0.04*std.f32.sin(9.0*u + 2.8*v)
+    let fog = 0.032*fbm(3.43*u,3.2*v,4)
+    let line = curve + 0.28*u + 0.104*std.f32.sin(3.8*u - 1.7*v) + fog*0.68
+    let far = band(curve-0.795+fog,0.31)*band(u-0.04,0.31)
+    let near = band(curve-0.69,0.36)*band(u-0.83,0.32)
+    let night = v3(8.0,12.0,26.0).lerp(v3(19.0,30.0,57.0),band(curve-0.93,0.36))
+    let print = night.add(v3(10.0,39.0,46.0).mul(far)).add(v3(44.0,15.0,22.0).mul(near))
+    let phase = line*37.0 + 1.41*std.f32.sin(3.6*v+u*5.7)
+    let contour = band(phase-std.f32.floor(phase)-0.5,0.024)
+    let shelf = band(line-0.821,0.163)*band(u+0.12,0.391)
+    let ink = v3(41.0,73.0,95.0).mul(contour*shelf*0.43)
+    let grain = FIELD.signed((u*1920.0).to_i32(),(v*1200.0).to_i32(),17,3)
+    print.add(ink).add(v3(1.0,1.0,1.0).mul(3.1*grain))
+}
+
+/// A two-colour lino cut. The lower latitudes break up into increasingly
+/// narrow bands. The dim limb on the night side stays attached to the disc.
+priv fn eclipse(u: f32, v: f32) -> (V3, f32) {
+    let x = (u-0.5)*2.65
+    let y = (v-0.5)*2.65
+    let r = std.f32.hypot(x,y)
+    let halo = 0.37*band(r-1.0,0.034)+0.26*band(r-1.0,0.173)
+    let inclined = 0.896*y+0.444*x
+    let lit = clamp01(0.52-inclined*0.65)
+    let warm = v3(255.0,89.0,58.0)
+    if r > 1.0 {
+        return (warm,halo * lit)
+    }
+    let shadow = v3(17.0,20.0,48.0)
+    let mid = v3(191.0,55.0,77.0)
+    let depth = std.f32.sqrt(1.0-r*r)
+    let far = clamp01(0.46-0.9*inclined-0.34*depth)
+    let upper = warm.lerp(v3(255.0,220.0,146.0),far*far)
+    let base = mid.lerp(upper,clamp01(0.64-1.07*inclined))
+    let height = inclined-0.165*depth
+    let phase = height*29.0
+    let density = clamp01(0.21+height*1.14)*0.45
+    let mark = clamp01((density-std.f32.abs(phase-std.f32.floor(phase)-0.5))*10.0)
+    let shade = clamp01((height+0.28)*1.1 + mark*0.429)
+    let soft = base.lerp(shadow,shade*shade*(3.0-2.0*shade))
+    let rim = band(r-1.0,0.012)*clamp01(0.17+lit*0.8)
+    let grain = FIELD.signed((u*1400.0).to_i32(),(v*1400.0).to_i32(),12,4)
+    (soft.lerp(v3(255.0,202.0,132.0),rim).add(v3(1.0,1.0,1.0).mul(grain*4.77)),1.0)
+}

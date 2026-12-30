@@ -214,7 +214,7 @@ export class Puzzle {
   }
 }
 
-class SearchQueue {
+export class SearchQueue {
   heap = [];
   push(node) {
     const a = this.heap;

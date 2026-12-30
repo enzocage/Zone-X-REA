@@ -1,0 +1,201 @@
+/// ZONE X • ORBIT. One master for the hangar, the flight models and the reveal.
+/// Units in metres, +Y up, +Z nose. Disable the studio for clean GLB export.
+namespace bloodshot.orbit_foundry
+
+@derive(Copy)
+pub struct WorkOrder {
+    pub hull: i64
+    pub coat: i64
+    pub draft: bool
+    pub span: f32
+    pub wear: f32
+    pub studio: bool
+    pub heading: f32
+    pub turn: f32
+    pub zoom: f32
+}
+
+priv fn order(mut p: bloodshot.FilmParams) -> WorkOrder fails { bloodshot.Error } {
+    let hull = p.integer(bloodshot.IntParam {
+        name: "hull", domain: .Geo, initial: 0, min: 0, max: 3
+        help: "0 Swift, 1 Manta, 2 Mule, 3 Halo"
+    })?
+    let coat = p.integer(bloodshot.IntParam {
+        name: "coat", domain: .Look, initial: 0, min: 0, max: 2
+        help: "0 Solar, 1 Lagoon, 2 Pulsar"
+    })?
+    let draft = p.boolean(bloodshot.BoolParam {
+        name: "draft", domain: .Geo, initial: false
+        help: "Lower tessellation and strip small service parts for distant shots"
+    })?
+    let span = p.float(bloodshot.FloatParam {
+        name: "span", domain: .Geo, initial: 1.0, min: 0.8, max: 1.2
+        help: "Port-starboard separation and wing extension"
+    })?
+    let wear = p.float(bloodshot.FloatParam {
+        name: "wear", domain: .Look, initial: 0.22, min: 0.0, max: 1.0
+        help: "Abrasion of paint and reflector surfaces"
+    })?
+    let studio = p.boolean(bloodshot.BoolParam {
+        name: "studio", domain: .Look, initial: true
+        help: "Curved backdrop and softbox lights. Disable for GLB."
+    })?
+    let heading = p.float(bloodshot.FloatParam {
+        name: "heading", domain: .Camera, initial: -34.0, min: -360.0, max: 360.0
+        help: "Start azimuth in degrees"
+    })?
+    let turn = p.float(bloodshot.FloatParam {
+        name: "turn", domain: .Camera, initial: 360.0, min: -360.0, max: 360.0
+        help: "Azimuth travelled over eight beats"
+    })?
+    let zoom = p.float(bloodshot.FloatParam {
+        name: "zoom", domain: .Camera, initial: 1.0, min: 0.5, max: 2.8
+        help: "Lens multiplier"
+    })?
+    WorkOrder { hull, coat, draft, span: span.to_f32(), wear: wear.to_f32(), studio
+        heading: heading.to_f32(), turn: turn.to_f32(), zoom: zoom.to_f32() }
+}
+
+@derive(Copy)
+pub struct Ship {
+    pub config: WorkOrder
+    pub shell: bloodshot.MeshId
+    pub paint: bloodshot.MeshId
+    pub keel: bloodshot.MeshId
+    pub steel: bloodshot.MeshId
+    pub visor: bloodshot.MeshId
+    pub lamps: bloodshot.MeshId
+    pub beacon: bloodshot.MeshId
+    pub card: bloodshot.MeshId
+    pub floor: bloodshot.MeshId
+}
+
+priv fn lens(w: WorkOrder, t: f32) -> bloodshot.Camera3D {
+    let angle = (w.heading + t*w.turn) * std.f32.PI / 180.0
+    let dist = if w.hull == 1 { 7.24 } else { 6.56 }
+    let y = 3.75 + 1.18*std.f32.sin(t*std.f32.TAU)
+    let eye = vec(dist*std.f32.sin(angle), y, dist*std.f32.cos(angle))
+    let aim = vec(0.0, 0.08, 0.0)
+    bloodshot.Camera3D.photograph(eye, aim, eye.distance(aim), 0.24, 0.545*w.zoom, 0.0)
+}
+
+/// Check the actual hull silhouette throughout the entire dolly. Hold the
+/// resulting focal length constant so the viewer never sees the lens pump.
+pub fn fit(w: WorkOrder, g: bloodshot.Geometry3D) -> WorkOrder {
+    if !w.studio { return w }
+    let order = WorkOrder { zoom: 1.0, ..w }
+    let bounds = bloodshot.FrameBounds {}
+    let aspect = 16.0f32/9.0
+    for frame in 0..121 {
+        let camera = lens(order, frame.to_f32()/120.0).finder(aspect)
+        for i in 0..(g.vertices.len()/8) {
+            let k = 8*i
+            bounds.include(camera.project(vec(g.vertices[k],g.vertices[k+1],g.vertices[k+2]),aspect))
+        }
+    }
+    match bounds.zoom_to(0.885) {
+        .Some(m) => WorkOrder { zoom: m*w.zoom, ..w }
+        .None => w
+    }
+}
+
+priv fn expose(r: Ship, mut s: bloodshot.Scene3D, open: bloodshot.Camera3D, close: bloodshot.Camera3D) {
+    let w = r.config
+    s.begin_shutter(open, close, bloodshot.Trace3D {
+        spp: 32u32, bounces: 4u32, sample_key: .Some(9137u64)
+        denoise_passes: 3u32, coverage_filter: 0.55
+        environment: vec(0.058, 0.079, 0.126), exposure: 1.05
+    })
+    let xf = bloodshot.Transform3D {}
+    let hull = if w.coat == 2 { vec(0.125,0.101,0.235) } else if w.coat == 1 { vec(0.22,0.31,0.39) } else { vec(0.77,0.816,0.878) }
+    let stripe = if w.coat == 2 { vec(0.89,0.077,0.4) } else if w.coat == 1 { vec(0.022,0.918,0.66) } else { vec(1.0,0.18,0.009) }
+    let plasma = if w.coat == 2 { vec(1.0,0.56,0.15) } else if w.coat == 1 { vec(0.25,1.0,0.82) } else { vec(0.09,0.72,1.0) }
+    s.instance(r.shell, xf, bloodshot.Material3D {
+        albedo: hull, roughness: 0.25+w.wear*0.41, metallic: 0.19
+        clearcoat: 0.41-w.wear*0.27, coat_roughness: 0.15+0.25*w.wear
+    })
+    s.instance(r.paint, xf, bloodshot.Material3D {
+        albedo: stripe.lerp(hull,0.14*w.wear), metallic: 0.18, roughness: 0.23+0.41*w.wear
+        clearcoat: 0.53, coat_roughness: 0.12+w.wear*0.3
+    })
+    s.instance(r.keel, xf, bloodshot.Material3D {
+        albedo: vec(0.018,0.029,0.058), metallic: 0.51, roughness: 0.41+0.32*w.wear
+    })
+    s.instance(r.steel, xf, bloodshot.Material3D {
+        albedo: vec(0.31,0.391,0.505), metallic: 0.91, roughness: 0.21+0.35*w.wear
+    })
+    s.instance(r.visor, xf, bloodshot.Material3D {
+        albedo: vec(0.006,0.061,0.122), metallic: 0.69, roughness: 0.14
+        clearcoat: 0.99, coat_roughness: 0.073
+    })
+    s.instance(r.lamps, xf, bloodshot.Material3D {
+        albedo: vec(0.0,0.0,0.0), emission: plasma.mul(5.2), roughness: 0.23
+    })
+    s.instance(r.beacon, xf, bloodshot.Material3D {
+        albedo: vec(0.0,0.0,0.0), emission: vec(5.1,0.065,0.025), roughness: 0.25
+    })
+    if !w.studio { return }
+    let up = vec(0.0,1.0,0.0)
+    let focus = vec(0.0,0.26,0.0)
+    s.instance(r.floor, bloodshot.Transform3D.at(vec(0.0,-0.86,0.0)), bloodshot.Material3D {
+        albedo: vec(0.012,0.024,0.053), metallic: 0.15, roughness: 0.39
+    })
+    s.area_light(r.card, vec(-3.9,6.6,4.0), focus, up, 4.8, 3.8, vec(318.0,357.0,423.0))
+    s.area_light(r.card, vec(4.0,3.8,0.35), focus, up, 1.6, 4.8, vec(176.0,137.0,94.0))
+    s.area_light(r.card, vec(0.8,3.2,-4.93), focus, up, 5.3, 0.8, vec(73.0,170.0,395.0))
+}
+
+priv fn grid() -> bloodshot.BeatGrid { bloodshot.BeatGrid.new(96.0) }
+
+impl bloodshot.Painter for Ship {
+    fn draw(r: Ship, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("Orbit", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let duration = bloodshot.secs(grid().beat_ns(8))
+            let t = bloodshot.secs(sample.t_ns)
+            let open = lens(r.config, t/duration)
+            expose(r, mut stage.scene3d, open, lens(r.config, (t+stage.shutter_s)/duration))
+            if stage.scouting {
+                let finder = open.finder(stage.canvas.w/stage.canvas.h)
+                stage.subject("Flight deck", finder, [
+                    vec(-0.49,0.25,-0.14), vec(0.49,0.25,-0.14)
+                    vec(0.0,0.69,0.1), vec(0.0,0.0,1.18)
+                ])
+            }
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.067, bloom_threshold: 1.45, bloom_intensity: 0.087
+                bloom_radius_px: 20.0, vignette: 0.23
+            })
+        }
+    }
+}
+
+priv fn film(w: WorkOrder) -> bloodshot.Scene<Ship> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let r = assemble(w, mut g)
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Launch")
+    seq.seek(grid().beat_ns(2))
+    let _ = seq.beat("Profile")
+    seq.seek(grid().beat_ns(4))
+    let _ = seq.beat("Ignition")
+    seq.seek(grid().beat_ns(6))
+    let _ = seq.beat("Turn")
+    seq.seek(grid().beat_ns(8))
+    bloodshot.Scene<Ship> {
+        title: "Zone X • Orbit", duration_ns: grid().beat_ns(8), rig: r, geometry: move g
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(24u32), ..bloodshot.CanvasSpec.hd1080p60() }
+        tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+priv fn bind(mut p: bloodshot.FilmParams) -> Result<WorkOrder, bloodshot.Error> {
+    try { .Ok(order(mut p)?) } catch { e => .Err(e) }
+}
+priv fn build(w: WorkOrder) -> Result<bloodshot.Scene<Ship>, bloodshot.Error> {
+    try { .Ok(film(w)?) } catch { e => .Err(e) }
+}
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        bloodshot.run_parametric_cli(std.os.args(), bind, build)
+    }
+}

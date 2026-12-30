@@ -1,0 +1,223 @@
+/// Portable depth-buffered triangle renderer. It uses exactly the vertex streams
+/// and camera matrices that the WebGL driver would receive. The caller owns all
+/// storage so even a rotating station needs no per-frame heap allocations here.
+namespace bloodshot
+
+priv const EMISSION: u32 = 1u32
+priv const POLISHED: u32 = 2u32
+priv const PRISM: u32 = 3u32
+priv const TUNNEL: u32 = 4u32
+priv const GLOW: u32 = 5u32
+priv const SHADOW: u32 = 6u32
+
+@derive(Copy)
+priv struct Fragment {
+    x: f32, y: f32, inv: f32
+    color: V3
+    u: f32, v: f32
+}
+
+@inline
+priv fn rgb(data: [f32], i: u64) -> V3 { v3(data[i], data[i + 1], data[i + 2]) }
+
+@inline
+priv fn product(a: V3, b: V3) -> V3 { v3(a.x * b.x, a.y * b.y, a.z * b.z) }
+
+@inline
+priv fn gamma(x: f32) -> f32 {
+    let v = std.f32.sqrt(clamp01(x))
+    255.0 * v * (1.092 - 0.092 * v)
+}
+
+@inline
+priv fn unpack(x: u32) -> V3 {
+    v3((x & 255u32).to_f32(), ((x >> 8u32) & 255u32).to_f32(), ((x >> 16u32) & 255u32).to_f32())
+}
+
+@inline
+priv fn byte(x: f32) -> u32 { std.f32.clamp(x + 0.5, 0.0, 255.0).to_u32() }
+
+@inline
+priv fn pack(c: V3) -> u32 {
+    0xff00_0000u32 | byte(c.x) | (byte(c.y) << 8u32) | (byte(c.z) << 16u32)
+}
+
+@inline
+priv fn glossy(t: f32) -> f32 {
+    let a = std.f32.max(t, 0.0)
+    let b = a * a
+    let d = b * b * b * b
+    d * d * d
+}
+
+priv fn shade(style: u32, base: V3, n: V3, eye: V3, halfway: V3) -> V3 {
+    if style == EMISSION || style >= TUNNEL { return base }
+    let facing = std.f32.max(n.dot(eye), 0.0)
+    let rim = (1.0f32 - facing) * (1.0f32 - facing)
+    let light = std.f32.max(0.0, n.dot(v3(-0.418, 0.835, 0.358)))
+    let spec = glossy(n.dot(halfway))
+    if style == PRISM {
+        return v3(1.0, 0.068 + 0.54 * light + 0.13 * rim, 0.003 + 0.067 * light + 0.04 * rim)
+            .add(v3(0.4, 0.58, 0.37).mul(spec))
+    }
+    let back = std.f32.max(0.0, n.dot(v3(0.421, 0.337, -0.842)))
+    let bounce = n.y * 0.5f32 + 0.5f32
+    let intensity = v3(0.067, 0.115, 0.254).lerp(v3(0.22, 0.287, 0.411), bounce)
+        .add(v3(0.835, 0.759, 0.702).mul(light))
+        .add(v3(0.107, 0.353, 0.688).mul(back))
+    let lit = product(base, intensity)
+    if style == POLISHED {
+        return lit.mul(0.74).add(v3(0.92, 0.93, 1.0).mul(spec * 0.68 + rim * 0.067))
+    }
+    lit.add(v3(1.0, 0.95, 0.97).mul(spec * 0.059))
+}
+
+@inline
+priv fn fragment(data: [f32], i: u64) -> Fragment {
+    let j = 8 * i
+    Fragment { x: data[j], y: data[j + 1], inv: data[j + 2],
+        color: rgb(data, j + 3), u: data[j + 6], v: data[j + 7] }
+}
+
+/// A spiral in polar coordinates, matching the gate's current lock state.
+priv fn passage(u: f32, v: f32, time: f32, open: f32) -> u32 {
+    let x = u * 2.0f32 - 1.0f32
+    let y = v * 2.0f32 - 1.0f32
+    let r = std.f32.sqrt(x*x + y*y)
+    if r > 1.0 { return 0u32 }
+    let a = std.f32.atan2(y, x)
+    let wave = std.f32.sin(4.0 * a + r * 9.0 - time * 2.3)
+    let s = 0.5f32 + 0.5f32 * std.f32.sin(25.0 * r + time * 3.4 + wave * 1.8)
+    let glow = v3(167.0, 67.0, 235.0).lerp(v3(26.0, 243.0, 194.0), open)
+    pack(v3(25.0, 9.0, 66.0).add(glow.mul(0.14 + r * (0.32 + s*s*0.39) + glossy(r))))
+}
+
+@inline
+priv fn near_edge(a: f32, b: f32, c: f32, limit: u64) -> u64 {
+    std.f32.clamp(std.f32.min(a, std.f32.min(b, c)), 0.0, limit.to_f32()).to_u64()
+}
+
+@inline
+priv fn far_edge(a: f32, b: f32, c: f32, limit: u64) -> u64 {
+    std.f32.clamp(std.f32.max(a, std.f32.max(b, c)) + 1.0, 0.0, limit.to_f32()).to_u64()
+}
+
+priv fn triangle(a: Fragment, b: Fragment, c: Fragment, w: u64, h: u64, style: u32,
+    tex: [u32], side: u64, uniforms: [f32], mut image: [u32], mut depth: [f32]) {
+    if a.inv <= 0.0 || b.inv <= 0.0 || c.inv <= 0.0 { return }
+    let bx = b.x - a.x
+    let by = b.y - a.y
+    let cx = c.x - a.x
+    let cy = c.y - a.y
+    let area = bx * cy - by * cx
+    if area >= -0.0001 && (uniforms[31] == 0.0 || area <= 0.0001) { return }
+    let left = near_edge(a.x, b.x, c.x, w)
+    let right = far_edge(a.x, b.x, c.x, w)
+    let top = near_edge(a.y, b.y, c.y, h)
+    let bottom = far_edge(a.y, b.y, c.y, h)
+    if left >= right || top >= bottom { return }
+    let inv_area = 1.0f32 / area
+    let db = cy * inv_area
+    let dc = -by * inv_area
+    let du = left.to_f32() - a.x
+    for y in top..bottom {
+        let dv = y.to_f32() - a.y
+        let ub = (du * cy - dv * cx) * inv_area
+        let uc = (dv * bx - du * by) * inv_area
+        for x in left..right {
+            let pb = ub
+            let pc = uc
+            ub += db
+            uc += dc
+            let pa = 1.0f32 - pb - pc
+            if pa < -0.00001 || pb < -0.00001 || pc < -0.00001 { continue }
+            let at = y * w + x
+            let z = a.inv * pa + b.inv * pb + c.inv * pc
+            if z <= depth[at] { continue }
+            let shade = a.color.mul(pa).add(b.color.mul(pb)).add(c.color.mul(pc))
+            if side > 0 || style == TUNNEL {
+                let u = (a.u*pa + b.u*pb + c.u*pc) / z
+                let v = (a.v*pa + b.v*pb + c.v*pc) / z
+                if style == TUNNEL {
+                    let gate = passage(u, v, uniforms[32], uniforms[33])
+                    if gate == 0u32 { continue }
+                    image[at] = gate
+                    depth[at] = z
+                    continue
+                }
+                let s = side.to_f32()
+                let ix = std.f32.clamp(u*s, 0.0, s-1.0).to_u64()
+                let iy = std.f32.clamp((1.0-v)*s, 0.0, s-1.0).to_u64()
+                let value = tex[iy*side + ix]
+                let alpha = value >> 24u32
+                if style == GLOW || style == SHADOW {
+                    let factor = uniforms[34] * alpha.to_f32() / 255.0f32
+                    if (image[at] >> 24u32) == 255u32 {
+                        let old = unpack(image[at])
+                        image[at] = if style == GLOW { pack(old.add(shade.mul(factor))) }
+                            else { pack(old.mul(1.0 - factor)) }
+                    }
+                    continue
+                }
+                if alpha < 96u32 { continue }
+                shade = product(shade, unpack(value)).mul(1.0 / 255.0)
+            }
+            image[at] = pack(shade)
+            depth[at] = z
+        }
+    }
+}
+
+/// Input uses 11 floats per vertex (position, normal, linear RGB, UV). Scratch
+/// has eight (pixel XY, inverse W, display RGB, UV/W). Depth is inverse W so a
+/// cleared buffer is all zeroes. The uniform layout is shared with raster.js.
+@export("orbit_raster")
+pub fn raster(width: u32, height: u32, mut image: [u32], mut depth: [f32], vertices: [f32],
+    indices: [u32], mut scratch: [f32], m: [f32], tex: [u32], side: u32, style: u32) -> u32 {
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let n = vertices.len / 11
+    let size = side.to_u64()
+    if w*h > image.len || w*h > depth.len || size*size > tex.len || m.len < 35 ||
+       scratch.len < n*8 || vertices.len % 11 != 0 || indices.len % 3 != 0 { return 0u32 }
+    let eye = rgb(m, 25)
+    let half = eye.add(v3(-0.418, 0.835, 0.358)).unit()
+    let tint = rgb(m, 28)
+    let normal = Transform3D { x: rgb(m, 16), y: rgb(m, 19), z: rgb(m, 22) }
+    for i in 0..n {
+        let j = 11 * i
+        let point = rgb(vertices, j)
+        let x = point.x
+        let y = point.y
+        let z = point.z
+        let k = 8 * i
+        let d = x*m[3] + y*m[7] + z*m[11] + m[15]
+        let inv = if d > 0.19 { 1.0f32 / d } else { 0.0f32 }
+        scratch[k] = (1.0 + (x*m[0] + y*m[4] + z*m[8] + m[12])*inv)*w.to_f32()*0.5 - 0.5
+        scratch[k + 1] = (1.0 - (x*m[1] + y*m[5] + z*m[9] + m[13])*inv)*h.to_f32()*0.5 - 0.5
+        scratch[k + 2] = inv
+        let dir = normal.vector(rgb(vertices, j + 3)).unit()
+        let lit = shade(style, product(tint, rgb(vertices, j + 6)), dir, eye, half)
+        scratch[k + 3] = gamma(lit.x)
+        scratch[k + 4] = gamma(lit.y)
+        scratch[k + 5] = gamma(lit.z)
+        scratch[k + 6] = vertices[j + 9] * inv
+        scratch[k + 7] = vertices[j + 10] * inv
+    }
+    for i in 0..(indices.len / 3) {
+        let a = indices[i*3].to_u64()
+        let b = indices[i*3 + 1].to_u64()
+        let c = indices[i*3 + 2].to_u64()
+        if a >= n || b >= n || c >= n { return 0u32 }
+        triangle(fragment(scratch, a), fragment(scratch, b), fragment(scratch, c),
+            w, h, style, tex, size, m, mut image, mut depth)
+    }
+    1u32
+}
+
+test "opaque pixels and portal masks" {
+    assert pack(v3(255.0, 128.0, -0.1)) == 0xff00_80ffu32
+    assert unpack(pack(v3(52.0, 160.0, 221.0))).x == 52.0
+    assert passage(0.0, 0.0, 0.0, 0.0) == 0u32
+    assert passage(0.5, 0.5, 0.0, 1.0) != 0u32
+}

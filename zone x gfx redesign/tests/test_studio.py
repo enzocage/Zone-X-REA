@@ -25,7 +25,7 @@ class StudioTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.folder = Path(cls.tmp.name)
-        for name in ("index.html", "assets", "css", "src"):
+        for name in ("index.html", "orbit.html", "assets", "css", "src"):
             (cls.folder / name).symlink_to(ROOT / name)
         handler = partial(QuietHandler, directory=cls.folder)
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -51,6 +51,8 @@ class StudioTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "index.html").write_text("Zone X")
+            (root / "orbit.html").write_text("Orbit")
+            (root / "internal.html").write_text("private")
             (root / "src").mkdir()
             (root / "src" / "app.js").write_text("const app = true")
             host = "studio.example.invalid"
@@ -61,7 +63,7 @@ class StudioTest(unittest.TestCase):
                 cleanup.callback(server.shutdown)
                 base = f"http://127.0.0.1:{server.server_port}"
                 headers = {"Host": host, "Origin": "https://" + host, "Content-Type": "application/json"}
-                for uri in ("/", "/?editor", "/src/app.js"):
+                for uri in ("/", "/?editor", "/orbit.html", "/src/app.js"):
                     with urlopen(Request(base + uri, headers=headers), timeout=5) as res:
                         self.assertEqual(res.status, 200)
                 tiles = [1] * (62 * 32)
@@ -77,6 +79,7 @@ class StudioTest(unittest.TestCase):
                     ("/", {"Host": "wrong.example.invalid"}, None, 403),
                     ("/" + saved, {}, None, 404),
                     ("/src/", {}, None, 404),
+                    ("/internal.html", {}, None, 404),
                     ("/api/levels", {"Origin": "http://" + host}, data, 403),
                     ("/api/levels", {"Origin": "https://wrong.example.invalid"}, data, 403),
                 ):
@@ -100,6 +103,8 @@ class StudioTest(unittest.TestCase):
             page.click("#btn-open-editor")
             page.wait_for_selector("#suggestions button.active")
             self.assertEqual(page.locator("#suggestions button").count(), 3)
+            self.assertFalse(page.is_visible(".brand .orbit-launch"))
+            self.assertFalse(page.is_visible("#btn-editor-orbit"))
             self.assertFalse(page.is_visible("#repo-save"))
             self.assertFalse(page.is_visible("#autosave"))
             page.click("#solve")

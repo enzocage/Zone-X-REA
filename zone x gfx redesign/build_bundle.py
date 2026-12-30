@@ -72,6 +72,7 @@ def bundle(modules) -> str:
 def standalone_html() -> str:
     """Package only the app's static resources, never local saves or server files."""
     html = (ROOT / "index.html").read_text(encoding="utf-8")
+    html = html.replace("<body>", "<body data-standalone>")
     for css in ("css/style.css", "css/studio.css"):
         style = (ROOT / css).read_text(encoding="utf-8")
         html = html.replace(f'<link rel="stylesheet" href="{css}">', f"<style>\n{style}\n</style>")
